@@ -1,7 +1,10 @@
 import asyncio
+import ctypes
+import ctypes.wintypes
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,6 +34,10 @@ _WINDOW_SPECS: dict[str, tuple[str, int]] = {
     "weekly": ("secondary", 10_080),
 }
 _STRIPPED_API_KEY_VARS = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
+_CREATE_SUSPENDED = 0x00000004
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+_JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 
 
 def _subprocess_options() -> dict[str, Any]:
@@ -44,6 +51,140 @@ def _subprocess_options() -> dict[str, Any]:
         startupinfo.wShowWindow = subprocess.SW_HIDE
         options["startupinfo"] = startupinfo
     return options
+
+
+def _run_windows_no_child_process(
+    command: tuple[str, ...],
+    *,
+    environment: Mapping[str, str],
+    cwd: str,
+    timeout_seconds: float,
+) -> tuple[int, bytes, bytes] | None:
+    """Run ``command`` on Windows in a Job Object that blocks child processes.
+
+    ``agy.exe`` spawns a detached background auto-updater every 15 minutes
+    without ``CREATE_NO_WINDOW``, which triggers Windows Terminal to flash a
+    console window even when the parent process is hidden. Setting
+    ``ActiveProcessLimit = 1`` blocks that child spawn in the kernel before any
+    console host or Windows Terminal window can open, while ``agy -p /usage``
+    itself completes normally.
+    """
+    if sys.platform != "win32":
+        return None
+    resolved = shutil.which(command[0]) or command[0]
+    if resolved.lower().endswith((".cmd", ".bat")):
+        return None
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
+
+    handle_t = ctypes.c_void_p
+    dword_t = ctypes.wintypes.DWORD
+    bool_t = ctypes.wintypes.BOOL
+    ulong_ptr_t = ctypes.c_size_t
+    large_int_t = ctypes.c_int64
+
+    class _JobObjectBasicLimitInfo(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", large_int_t),
+            ("PerJobUserTimeLimit", large_int_t),
+            ("LimitFlags", dword_t),
+            ("MinimumWorkingSetSize", ulong_ptr_t),
+            ("MaximumWorkingSetSize", ulong_ptr_t),
+            ("ActiveProcessLimit", dword_t),
+            ("Affinity", ulong_ptr_t),
+            ("PriorityClass", dword_t),
+            ("SchedulingClass", dword_t),
+        ]
+
+    class _IoCounters(ctypes.Structure):
+        _fields_ = [
+            (name, ctypes.c_uint64)
+            for name in (
+                "ReadOperationCount",
+                "WriteOperationCount",
+                "OtherOperationCount",
+                "ReadTransferCount",
+                "WriteTransferCount",
+                "OtherTransferCount",
+            )
+        ]
+
+    class _JobObjectExtendedLimitInfo(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _JobObjectBasicLimitInfo),
+            ("IoInfo", _IoCounters),
+            ("ProcessMemoryLimit", ulong_ptr_t),
+            ("JobMemoryLimit", ulong_ptr_t),
+            ("PeakProcessMemoryUsed", ulong_ptr_t),
+            ("PeakJobMemoryUsed", ulong_ptr_t),
+        ]
+
+    kernel32.CreateJobObjectW.restype = handle_t
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    kernel32.SetInformationJobObject.restype = bool_t
+    kernel32.SetInformationJobObject.argtypes = [
+        handle_t,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        dword_t,
+    ]
+    kernel32.AssignProcessToJobObject.restype = bool_t
+    kernel32.AssignProcessToJobObject.argtypes = [handle_t, handle_t]
+    kernel32.CloseHandle.argtypes = [handle_t]
+    ntdll.NtResumeProcess.argtypes = [handle_t]
+
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+
+    try:
+        info = _JobObjectExtendedLimitInfo()
+        info.BasicLimitInformation.LimitFlags = (
+            _JOB_OBJECT_LIMIT_ACTIVE_PROCESS | _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        )
+        info.BasicLimitInformation.ActiveProcessLimit = 1
+        if not kernel32.SetInformationJobObject(
+            job,
+            _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        ):
+            return None
+
+        options = _subprocess_options()
+        options["creationflags"] = (
+            options.get("creationflags", 0) | _CREATE_SUSPENDED
+        )
+        process = subprocess.Popen(
+            (resolved, *command[1:]),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=cwd,
+            env=dict(environment),
+            **options,
+        )
+        try:
+            proc_handle = handle_t(int(process._handle))  # type: ignore[attr-defined]
+            if not kernel32.AssignProcessToJobObject(job, proc_handle):
+                process.kill()
+                process.communicate()
+                return None
+            ntdll.NtResumeProcess(proc_handle)
+            stdout_bytes, stderr_bytes = process.communicate(timeout=timeout_seconds)
+            return (
+                process.returncode if process.returncode is not None else 1,
+                stdout_bytes,
+                stderr_bytes,
+            )
+        except subprocess.TimeoutExpired as exc:
+            process.kill()
+            with suppress(OSError, subprocess.SubprocessError):
+                process.communicate(timeout=GEMINI_SHUTDOWN_TIMEOUT_SECONDS)
+            raise TimeoutError() from exc
+    finally:
+        kernel32.CloseHandle(job)
 
 
 def _number(value: object) -> float | None:
@@ -190,13 +331,61 @@ class GeminiUsageClient:
         self._timeout_seconds = timeout_seconds
 
     async def read_usage(self) -> dict[str, Any]:
+        returncode, stdout_bytes, stderr_bytes = await self._run_command()
+
+        stdout_text = stdout_bytes.decode("utf-8", errors="replace")
+        stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+        payload = _parse_json_output(stdout_text)
+
+        if returncode != 0:
+            if isinstance(payload, dict) and payload.get("error"):
+                raise GeminiUsageError(str(payload["error"]))
+            detail = stderr_text or stdout_text.strip() or f"Exit-Code {returncode}"
+            raise GeminiUsageError(
+                f"Gemini-Nutzungsabfrage fehlgeschlagen: {detail}"
+            )
+
+        if payload is None:
+            raise GeminiUsageError(
+                "Antigravity-CLI lieferte kein gültiges JSON für /usage."
+            )
+        if payload.get("status") == "ERROR":
+            detail = payload.get("error") or "Unbekannter Antigravity-CLI-Fehler"
+            raise GeminiUsageError(str(detail))
+        return payload
+
+    async def _run_command(self) -> tuple[int, bytes, bytes]:
+        cwd = tempfile.gettempdir()
+        if sys.platform == "win32":
+            try:
+                isolated_result = await asyncio.to_thread(
+                    _run_windows_no_child_process,
+                    self._command,
+                    environment=self._environment,
+                    cwd=cwd,
+                    timeout_seconds=self._timeout_seconds,
+                )
+            except OSError as exc:
+                raise GeminiUsageError(
+                    f"Antigravity-CLI konnte nicht gestartet werden: {exc}"
+                ) from exc
+            except TimeoutError as exc:
+                raise GeminiUsageError(
+                    "Zeitüberschreitung bei der Gemini-Nutzungsabfrage über die "
+                    "Antigravity-CLI."
+                ) from exc
+            if isolated_result is not None:
+                return isolated_result
+        return await self._run_asyncio_subprocess(cwd)
+
+    async def _run_asyncio_subprocess(self, cwd: str) -> tuple[int, bytes, bytes]:
         try:
             process = await asyncio.create_subprocess_exec(
                 *self._command,
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                cwd=tempfile.gettempdir(),
+                cwd=cwd,
                 env=self._environment,
                 **_subprocess_options(),
             )
@@ -215,27 +404,11 @@ class GeminiUsageClient:
                 "Zeitüberschreitung bei der Gemini-Nutzungsabfrage über die "
                 "Antigravity-CLI."
             ) from exc
-
-        stdout_text = stdout_bytes.decode("utf-8", errors="replace")
-        stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
-        payload = _parse_json_output(stdout_text)
-
-        if process.returncode != 0:
-            if isinstance(payload, dict) and payload.get("error"):
-                raise GeminiUsageError(str(payload["error"]))
-            detail = stderr_text or stdout_text.strip() or f"Exit-Code {process.returncode}"
-            raise GeminiUsageError(
-                f"Gemini-Nutzungsabfrage fehlgeschlagen: {detail}"
-            )
-
-        if payload is None:
-            raise GeminiUsageError(
-                "Antigravity-CLI lieferte kein gültiges JSON für /usage."
-            )
-        if payload.get("status") == "ERROR":
-            detail = payload.get("error") or "Unbekannter Antigravity-CLI-Fehler"
-            raise GeminiUsageError(str(detail))
-        return payload
+        return (
+            process.returncode if process.returncode is not None else 1,
+            stdout_bytes,
+            stderr_bytes,
+        )
 
     @staticmethod
     async def _terminate_process(process: asyncio.subprocess.Process) -> None:

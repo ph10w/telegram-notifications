@@ -45,6 +45,11 @@ def media_duration_seconds(message: Any) -> float | None:
         return None
 
 
+def message_document_id(message: Any) -> int | None:
+    document_id = getattr(getattr(message, "document", None), "id", None)
+    return document_id if isinstance(document_id, int) else None
+
+
 def message_timestamp(message: Any) -> datetime:
     forwarded = getattr(message, "fwd_from", None)
     value = getattr(forwarded, "date", None) or getattr(message, "date", None)
@@ -548,6 +553,7 @@ class VoiceForwarder:
             message_at=message_at,
             is_forwarded=False,
             duration_seconds=duration,
+            document_id=message_document_id(message),
         )
         if target_message_id is None:
             LOGGER.warning(
@@ -575,6 +581,38 @@ class VoiceForwarder:
             message.id,
         )
 
+    async def _matching_original_documents(
+        self, source_id: int, message_id: int, message_at: datetime, document_id: int
+    ) -> tuple[int, ...]:
+        if self.target_id is None:
+            raise RuntimeError("Zielchat-ID ist nicht aufgelöst.")
+        candidates = self.state.original_document_candidates(
+            source_id, self.target_id, message_at, document_id, message_id
+        )
+        matches = [
+            candidate_id for candidate_id, stored_id in candidates if stored_id is not None
+        ]
+        legacy_ids = [
+            candidate_id for candidate_id, stored_id in candidates if stored_id is None
+        ]
+        if legacy_ids and len(matches) < 2:
+            source = self.sources.get(source_id)
+            try:
+                originals = await self.client.get_messages(
+                    source.entity if source is not None else source_id, ids=legacy_ids
+                )
+            except (RPCError, OSError, ValueError):
+                LOGGER.warning(
+                    "Dokument-IDs konnten nicht geprüft werden (Quelle %s, Nachricht %s)",
+                    source_id, message_id,
+                )
+            else:
+                matches.extend(
+                    original.id for original in originals
+                    if message_document_id(original) == document_id
+                )
+        return tuple(matches)
+
     async def _forward_voice_without_block(
         self,
         source_id: int,
@@ -589,11 +627,16 @@ class VoiceForwarder:
             raise RuntimeError("Zielchat-ID ist nicht aufgelöst.")
 
         is_forwarded = getattr(message, "fwd_from", None) is not None
+        document_id = message_document_id(message)
         origin = forwarded_origin(message)
         inferred_origin = False
         if is_forwarded and origin is None:
-            candidates = (
-                self.state.matching_original_message_ids(
+            if document_id is not None:
+                candidates = await self._matching_original_documents(
+                    source_id, message.id, message_at, document_id
+                )
+            elif duration_seconds is not None:
+                candidates = self.state.matching_original_message_ids(
                     source_id,
                     self.target_id,
                     message_at,
@@ -601,9 +644,8 @@ class VoiceForwarder:
                     duration_seconds,
                     message.id,
                 )
-                if duration_seconds is not None
-                else ()
-            )
+            else:
+                candidates = ()
             if len(candidates) == 1:
                 origin = source_id, candidates[0]
                 inferred_origin = True
@@ -694,6 +736,7 @@ class VoiceForwarder:
             origin_message_id=origin[1] if origin is not None else None,
             is_forwarded=is_forwarded,
             duration_seconds=duration_seconds,
+            document_id=document_id,
         )
         if target_message_id is None:
             LOGGER.warning(
@@ -745,7 +788,7 @@ class VoiceForwarder:
                     raise
                 LOGGER.warning("Telegram-Limit erreicht; warte %s Sekunden", exc.seconds)
                 await asyncio.sleep(exc.seconds + 1)
-            except (RPCError, TelegramBotApiError):
+            except RPCError:
                 if attempt == retries:
                     raise
                 await asyncio.sleep(2 ** (attempt - 1))

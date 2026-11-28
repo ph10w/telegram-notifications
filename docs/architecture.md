@@ -28,9 +28,25 @@ Telegram servers: the account sends the existing media reference to the private
 bot chat; the bot copies that received message to the target and removes the
 temporary relay message.
 
+The Bot API transport retries transient connection failures twice, after one
+and two seconds. It retries message creation only when the HTTPS connection
+failed before the request could be sent. After a request might have reached
+Telegram, only reads, edits, and bulk deletion can be retried immediately.
+
 The forwarder keeps source-specific collection blocks and tracked target message
 IDs in SQLite. A reset plans remote target deletion before changing local state;
 when remote deletion fails, local state remains untouched.
+
+Completed forwarding jobs store Telegram's document ID. When a forward lacks
+an origin reference, the forwarder looks for a unique earlier, delivered
+original with the same source chat, target chat, original timestamp, and
+document ID. For older jobs with no stored document ID, it fetches only the
+candidate messages' metadata. The author-and-duration fallback applies when
+the incoming forward has no document ID.
+
+Before upgrading an existing state database, run the standalone migration
+with the configured `STATE_DB` path, for example
+`python scripts/migrate_forwarder_document_ids.py data/forwarder.sqlite3 --backup data/forwarder-before-document-ids.sqlite3`.
 
 The general notification monitor imports the currently active file-backed Codex
 login into an account-specific `CODEX_HOME`, retaining a newer profile token

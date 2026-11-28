@@ -1,9 +1,11 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from scripts.migrate_forwarder_document_ids import migrate
 from tg_forwarder.core import ResetPlan, ResetPolicy
 from tg_forwarder.state import StateStore
 
@@ -344,6 +346,9 @@ class StateStoreTests(unittest.TestCase):
         )
         connection.close()
 
+        with self.assertRaisesRegex(ValueError, "migrate_forwarder_document_ids"):
+            StateStore(database)
+        migrate(database)
         migrated = StateStore(database)
         migrated.close()
         connection = sqlite3.connect(database)
@@ -373,6 +378,43 @@ class StateStoreTests(unittest.TestCase):
         self.assertIn("is_forwarded", columns)
         self.assertIn("last_voice_at", block_columns)
         self.assertEqual(last_voice_at, "2026-08-01T08:00:00+00:00")
+
+    def test_document_migration_backs_up_legacy_data_and_preserves_job(self) -> None:
+        database = Path(self.temp_dir.name) / "legacy-document.sqlite3"
+        backup = database.with_name("backup.sqlite3")
+        with closing(sqlite3.connect(database)) as connection:
+            connection.executescript(
+                """
+                PRAGMA journal_mode=WAL;
+                CREATE TABLE forwarding_jobs (
+                    source_id INTEGER, message_id INTEGER, status TEXT,
+                    target_chat_id INTEGER, target_message_id INTEGER, source_message_at TEXT
+                );
+                INSERT INTO forwarding_jobs VALUES (
+                    -1001, 10, 'forwarded', -1002, 80, '2026-11-28T11:57:19+00:00'
+                );
+                """
+            )
+            migrate(database, backup=backup, documents=((-1001, 10, 123),))
+            migrate(database, documents=((-1001, 10, 123),))
+            with self.assertRaisesRegex(ValueError, "conflicting document ID"):
+                migrate(database, documents=((-1001, 10, 999),))
+
+            self.assertEqual(
+                connection.execute(
+                    "SELECT status, target_message_id, document_id FROM forwarding_jobs"
+                ).fetchone(),
+                ("forwarded", 80, 123),
+            )
+            with closing(sqlite3.connect(backup)) as saved:
+                self.assertEqual(
+                    saved.execute(
+                        "SELECT status, target_message_id FROM forwarding_jobs"
+                    ).fetchone(),
+                    ("forwarded", 80),
+                )
+                columns = {row[1] for row in saved.execute("PRAGMA table_info(forwarding_jobs)")}
+                self.assertNotIn("document_id", columns)
 
 
 if __name__ == "__main__":

@@ -157,7 +157,13 @@ class GeminiUsageClientTests(unittest.IsolatedAsyncioTestCase):
             clear=True,
         ):
             client = GeminiUsageClient(("agy", "-p", "/usage"))
-            with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+            with (
+                patch(
+                    "tg_notification.gemini_usage._run_windows_no_child_process",
+                    return_value=None,
+                ),
+                patch("asyncio.create_subprocess_exec", side_effect=fake_exec),
+            ):
                 payload = await client.read_usage()
 
         self.assertEqual(payload["status"], "SUCCESS")
@@ -181,9 +187,31 @@ class GeminiUsageClientTests(unittest.IsolatedAsyncioTestCase):
         )
 
         client = GeminiUsageClient(("agy", "-p", "/usage"))
-        with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=fake_process)):
+        with (
+            patch(
+                "tg_notification.gemini_usage._run_windows_no_child_process",
+                return_value=None,
+            ),
+            patch(
+                "asyncio.create_subprocess_exec", AsyncMock(return_value=fake_process)
+            ),
+        ):
             with self.assertRaisesRegex(GeminiUsageError, "auth expired"):
                 await client.read_usage()
+
+    async def test_uses_no_child_job_object_result_on_windows(self) -> None:
+        client = GeminiUsageClient(("agy", "-p", "/usage"))
+        with (
+            patch("tg_notification.gemini_usage.sys.platform", "win32"),
+            patch(
+                "tg_notification.gemini_usage._run_windows_no_child_process",
+                return_value=(0, b'{"status":"SUCCESS","command":{"name":"usage"}}', b""),
+            ) as job_runner,
+        ):
+            payload = await client.read_usage()
+
+        self.assertEqual(payload["status"], "SUCCESS")
+        job_runner.assert_called_once()
 
     async def test_reader_normalizes_client_output(self) -> None:
         fake_client = MagicMock()

@@ -56,6 +56,15 @@ class MonitoringStateRepository(Protocol):
         before_message_id: int,
     ) -> tuple[int, ...]: ...
 
+    def original_document_candidates(
+        self,
+        source_id: int,
+        target_chat_id: int,
+        message_at: datetime,
+        document_id: int,
+        before_message_id: int,
+    ) -> tuple[tuple[int, int | None], ...]: ...
+
     def mark_pending(
         self,
         source_id: int,
@@ -86,6 +95,7 @@ class MonitoringStateRepository(Protocol):
         origin_message_id: int | None = None,
         is_forwarded: bool | None = None,
         duration_seconds: float | None = None,
+        document_id: int | None = None,
     ) -> int | None: ...
 
     def mark_failed(self, source_id: int, message_id: int, error: str) -> None: ...

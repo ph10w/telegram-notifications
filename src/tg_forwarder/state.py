@@ -53,6 +53,7 @@ class StateStore:
                 origin_message_id INTEGER,
                 is_forwarded INTEGER,
                 duration_seconds REAL,
+                document_id INTEGER,
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (source_id, message_id)
             );
@@ -62,6 +63,12 @@ class StateStore:
             str(row[1])
             for row in self._connection.execute("PRAGMA table_info(forwarding_jobs)")
         }
+        if "document_id" not in columns:
+            self._connection.close()
+            raise ValueError(
+                "Forwarder-Datenbank mit "
+                "scripts/migrate_forwarder_document_ids.py migrieren."
+            )
         if "target_chat_id" not in columns:
             self._connection.execute(
                 "ALTER TABLE forwarding_jobs ADD COLUMN target_chat_id INTEGER"
@@ -104,6 +111,13 @@ class StateStore:
             ON forwarding_jobs(
                 origin_chat_id, origin_message_id, target_chat_id, status
             )
+            """
+        )
+        self._connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS forwarding_jobs_document_idx
+            ON forwarding_jobs(source_id, target_chat_id, source_message_at, document_id)
+            WHERE status = 'forwarded'
             """
         )
         block_columns = {
@@ -478,6 +492,33 @@ class StateStore:
         ).fetchall()
         return tuple(int(row[0]) for row in rows)
 
+    def original_document_candidates(
+        self,
+        source_id: int,
+        target_chat_id: int,
+        message_at: datetime,
+        document_id: int,
+        before_message_id: int,
+    ) -> tuple[tuple[int, int | None], ...]:
+        rows = self._connection.execute(
+            """
+            SELECT message_id, document_id FROM forwarding_jobs
+            WHERE source_id = ?
+              AND target_chat_id = ?
+              AND source_message_at = ?
+              AND message_id < ?
+              AND status = 'forwarded'
+              AND COALESCE(is_forwarded, CASE WHEN block_id IS NOT NULL THEN 0 END) = 0
+              AND (document_id = ? OR document_id IS NULL)
+            ORDER BY message_id
+            """,
+            (
+                source_id, target_chat_id, self._timestamp(message_at),
+                before_message_id, document_id,
+            ),
+        ).fetchall()
+        return tuple(rows)
+
     def mark_pending(
         self,
         source_id: int,
@@ -572,6 +613,7 @@ class StateStore:
         origin_message_id: int | None = None,
         is_forwarded: bool | None = None,
         duration_seconds: float | None = None,
+        document_id: int | None = None,
     ) -> int | None:
         with self._connection:
             result = self._connection.execute(
@@ -587,6 +629,7 @@ class StateStore:
                     origin_message_id = COALESCE(?, origin_message_id),
                     is_forwarded = COALESCE(?, is_forwarded),
                     duration_seconds = COALESCE(?, duration_seconds),
+                    document_id = ?,
                     updated_at = ?
                 WHERE source_id = ? AND message_id = ?
                   AND status NOT IN ('forwarded', 'ignored')
@@ -602,6 +645,7 @@ class StateStore:
                     origin_message_id,
                     is_forwarded,
                     duration_seconds,
+                    document_id,
                     self._now(),
                     source_id,
                     message_id,

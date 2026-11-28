@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 from telethon import helpers, utils
 from telethon.tl.types import Channel, Chat, PeerChannel, PeerUser
 
+from tg_api.errors import TelegramApiError
 from tg_api.telegram_gateway import (
     BotTarget,
     ResolvedChat,
@@ -87,6 +88,20 @@ class VoiceForwarderTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         self.state.close()
         self.temp_dir.cleanup()
+
+    async def test_does_not_repeat_relay_when_bot_api_copy_fails(self) -> None:
+        self.forwarder.relay_via_bot = True
+        self.client.copy_message = AsyncMock(
+            side_effect=TelegramApiError("Telegram API is unavailable: RemoteDisconnected")
+        )
+        message = SimpleNamespace(id=11, voice=object(), video_note=None)
+
+        with self.assertLogs("tg_forwarder.app", level="ERROR"):
+            await self.forwarder.process_message(-1001, message)
+
+        self.client.copy_message.assert_awaited_once()
+        jobs = self.state.pending_jobs()
+        self.assertEqual([job.message_id for job in jobs], [11])
 
     async def test_forwards_voice_once(self) -> None:
         voice = SimpleNamespace(
@@ -429,6 +444,51 @@ class VoiceForwarderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(duplicate.target_chat_id, -1002)
         self.assertEqual(duplicate.origin_chat_id, -1001)
         self.assertEqual(duplicate.origin_message_id, 437101)
+
+    async def test_matches_hidden_author_by_document_for_new_and_legacy_jobs(self) -> None:
+        original_at = datetime(2026, 11, 28, 11, 57, 19, tzinfo=timezone.utc)
+        self.client.get_messages = AsyncMock()
+        for offset, has_stored_document, forwarded_document_id in (
+            (0, True, 123),
+            (10, False, 123),
+            (20, True, 999),
+        ):
+            with self.subTest(offset=offset):
+                source_id = -1001 - offset
+                original_id = 474079 + offset
+                original = SimpleNamespace(
+                    id=original_id, voice=object(), video_note=None, date=original_at,
+                    document=SimpleNamespace(id=123) if has_stored_document else None,
+                    sender=SimpleNamespace(id=77, first_name="Original"),
+                    file=SimpleNamespace(duration=2330),
+                )
+                forwarded = SimpleNamespace(
+                    id=original_id + 47, voice=object(), video_note=None,
+                    document=SimpleNamespace(id=forwarded_document_id),
+                    fwd_from=SimpleNamespace(date=original_at, from_name="Forwarded"),
+                    file=SimpleNamespace(duration=2330),
+                )
+                self.client.get_messages.reset_mock()
+                self.client.get_messages.return_value = [
+                    SimpleNamespace(id=original_id, document=SimpleNamespace(id=123))
+                ]
+                await self.forwarder.process_message(source_id, original)
+                await self.forwarder.process_message(source_id, forwarded)
+
+                jobs = self.state.load_reset_snapshot().jobs
+                job = next(job for job in jobs if job.message_id == forwarded.id)
+                if forwarded_document_id == 123:
+                    self.assertIs(job.status, JobStatus.IGNORED)
+                    self.assertEqual((job.origin_chat_id, job.origin_message_id),
+                                     (source_id, original_id))
+                else:
+                    self.assertIs(job.status, JobStatus.FORWARDED)
+                if has_stored_document:
+                    self.client.get_messages.assert_not_awaited()
+                else:
+                    self.client.get_messages.assert_awaited_once_with(
+                        source_id, ids=[original_id]
+                    )
 
     async def test_keeps_internal_forward_when_origin_hint_is_ambiguous(self) -> None:
         original_at = datetime(2026, 8, 3, 17, 55, 58, tzinfo=timezone.utc)

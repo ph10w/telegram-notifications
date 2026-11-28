@@ -1,14 +1,54 @@
+import errno
 import json
+import socket
+import ssl
 import time
 from dataclasses import dataclass
+from http.client import HTTPSConnection, IncompleteRead
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import HTTPSHandler, Request, build_opener
 
 from .errors import TelegramApiError
 
 REQUEST_TIMEOUT_SECONDS = 40
+RETRY_DELAYS_SECONDS = (1, 2)
+EDIT_METHODS = {"editMessageText", "editMessageCaption"}
+REPLAYABLE_METHODS = EDIT_METHODS | {
+    "getChat", "getChatMember", "getMe", "getUpdates", "getWebhookInfo",
+    "deleteMessages",
+}
+
+
+def _is_transient_connection_error(error: object) -> bool:
+    if isinstance(error, socket.gaierror):
+        return error.errno == socket.EAI_AGAIN
+    return isinstance(
+        error, (ConnectionError, TimeoutError, IncompleteRead, ssl.SSLEOFError)
+    ) or (
+        isinstance(error, OSError)
+        and error.errno in {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ETIMEDOUT}
+    )
+
+
+class _ConnectionSetupError(ConnectionError):
+    """The HTTPS connection failed before the Bot API request could be sent."""
+
+
+class _BotHTTPSConnection(HTTPSConnection):
+    def connect(self) -> None:
+        try:
+            super().connect()
+        except OSError as exc:
+            if _is_transient_connection_error(exc):
+                raise _ConnectionSetupError(type(exc).__name__) from None
+            raise
+
+
+class _BotHTTPSHandler(HTTPSHandler):
+    def https_open(self, request: Request) -> Any:
+        return self.do_open(_BotHTTPSConnection, request)
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,6 +62,7 @@ class _TelegramBotTransport:
 
     def __init__(self, token: str) -> None:
         self._base_url = f"https://api.telegram.org/bot{token}/"
+        self._opener = build_opener(_BotHTTPSHandler())
 
     def call(self, method: str, **parameters: object) -> Any:
         encoded = urlencode(
@@ -37,21 +78,45 @@ class _TelegramBotTransport:
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             method="POST",
         )
+        for attempt in range(len(RETRY_DELAYS_SECONDS) + 1):
+            try:
+                return self._request(request)
+            except (OSError, IncompleteRead) as exc:
+                reason = exc.reason if isinstance(exc, URLError) else exc
+                can_retry = _is_transient_connection_error(reason) and (
+                    isinstance(reason, _ConnectionSetupError)
+                    or method in REPLAYABLE_METHODS
+                )
+                if can_retry and attempt < len(RETRY_DELAYS_SECONDS):
+                    time.sleep(RETRY_DELAYS_SECONDS[attempt])
+                    continue
+                raise TelegramApiError(
+                    f"Telegram API is unavailable: {type(reason).__name__}"
+                ) from None
+            except TelegramApiError as exc:
+                if (
+                    attempt > 0
+                    and method in EDIT_METHODS
+                    and str(exc).lower().startswith("bad request: message is not modified")
+                ):
+                    return None
+                raise
+
+    def _request(self, request: Request) -> Any:
         try:
-            with urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+            with self._opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
                 payload = json.load(response)
         except HTTPError as exc:
-            try:
-                payload = json.loads(exc.read().decode("utf-8"))
-                description = payload.get("description", "Telegram API error")
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                description = f"Telegram API returned HTTP {exc.code}"
+            description = f"Telegram API returned HTTP {exc.code}"
+            with exc:
+                try:
+                    payload = json.load(exc)
+                    if isinstance(payload, dict):
+                        description = payload.get("description") or description
+                except (OSError, IncompleteRead, UnicodeDecodeError, json.JSONDecodeError):
+                    pass
             raise TelegramApiError(str(description)) from None
-        except URLError as exc:
-            raise TelegramApiError(
-                f"Telegram API is unavailable: {exc.reason}"
-            ) from None
-        except json.JSONDecodeError:
+        except (UnicodeDecodeError, json.JSONDecodeError):
             raise TelegramApiError("Telegram API returned invalid JSON") from None
 
         if not isinstance(payload, dict) or not payload.get("ok"):
