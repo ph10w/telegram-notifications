@@ -16,9 +16,14 @@ def _required(name: str) -> str:
     return value
 
 
-def _integer(name: str, *, minimum: int) -> int:
+def _integer(name: str, default: int | None = None, *, minimum: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        if default is None:
+            raise ConfigError(f"Die Umgebungsvariable {name} fehlt.")
+        return default
     try:
-        value = int(_required(name))
+        value = int(raw)
     except ValueError as exc:
         raise ConfigError(f"{name} muss eine ganze Zahl sein.") from exc
     if value < minimum:
@@ -70,18 +75,13 @@ class AccountConfig:
     @classmethod
     def from_env(cls) -> "AccountConfig":
         dotenv_directory = _load_environment()
-        raw_cache_limit = os.getenv("TELETHON_ENTITY_CACHE_LIMIT", "500").strip()
-        try:
-            entity_cache_limit = int(raw_cache_limit)
-        except ValueError as exc:
-            raise ConfigError("TELETHON_ENTITY_CACHE_LIMIT muss eine ganze Zahl sein.") from exc
-        if entity_cache_limit < 100:
-            raise ConfigError("TELETHON_ENTITY_CACHE_LIMIT muss mindestens 100 sein.")
         return cls(
             api_id=_integer("TELEGRAM_API_ID", minimum=1),
             api_hash=_required("TELEGRAM_API_HASH"),
             phone=os.getenv("TELEGRAM_PHONE", "").strip() or None,
             session_path=_session_path(dotenv_directory),
             log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
-            entity_cache_limit=entity_cache_limit,
+            entity_cache_limit=_integer(
+                "TELETHON_ENTITY_CACHE_LIMIT", default=500, minimum=100
+            ),
         )

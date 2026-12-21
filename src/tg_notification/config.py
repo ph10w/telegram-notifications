@@ -92,42 +92,47 @@ def _runtime_path(name: str, default: str, dotenv_directory: Path | None) -> Pat
     return path
 
 
-def _app_server_command() -> tuple[str, ...]:
-    executable = os.getenv("CODEX_APP_SERVER_EXECUTABLE", "").strip()
+def _cli_command(
+    executable_env: str,
+    command_env: str,
+    *,
+    executable_args: tuple[str, ...],
+    default_command: tuple[str, ...],
+) -> tuple[str, ...]:
+    executable = os.getenv(executable_env, "").strip()
     if executable:
-        return executable, "app-server"
+        return executable, *executable_args
 
-    raw = os.getenv("CODEX_APP_SERVER_COMMAND", "codex app-server").strip()
+    raw = os.getenv(command_env, "").strip()
+    if not raw:
+        return default_command
     try:
         command = tuple(shlex.split(raw))
     except ValueError as exc:
         raise NotificationConfigError(
-            "CODEX_APP_SERVER_COMMAND enthält ungültige Anführungszeichen."
+            f"{command_env} enthält ungültige Anführungszeichen."
         ) from exc
     if not command:
-        raise NotificationConfigError(
-            "CODEX_APP_SERVER_COMMAND darf nicht leer sein."
-        )
+        raise NotificationConfigError(f"{command_env} darf nicht leer sein.")
     return command
+
+
+def _app_server_command() -> tuple[str, ...]:
+    return _cli_command(
+        "CODEX_APP_SERVER_EXECUTABLE",
+        "CODEX_APP_SERVER_COMMAND",
+        executable_args=("app-server",),
+        default_command=("codex", "app-server"),
+    )
 
 
 def _gemini_usage_command() -> tuple[str, ...]:
-    executable = os.getenv("GEMINI_USAGE_EXECUTABLE", "").strip()
-    if executable:
-        return executable, *DEFAULT_GEMINI_USAGE_ARGS
-
-    raw = os.getenv("GEMINI_USAGE_COMMAND", "").strip()
-    if not raw:
-        return DEFAULT_GEMINI_USAGE_COMMAND
-    try:
-        command = tuple(shlex.split(raw))
-    except ValueError as exc:
-        raise NotificationConfigError(
-            "GEMINI_USAGE_COMMAND enthält ungültige Anführungszeichen."
-        ) from exc
-    if not command:
-        raise NotificationConfigError("GEMINI_USAGE_COMMAND darf nicht leer sein.")
-    return command
+    return _cli_command(
+        "GEMINI_USAGE_EXECUTABLE",
+        "GEMINI_USAGE_COMMAND",
+        executable_args=DEFAULT_GEMINI_USAGE_ARGS,
+        default_command=DEFAULT_GEMINI_USAGE_COMMAND,
+    )
 
 
 def _gemini_state_path(

@@ -75,8 +75,20 @@ the signed-in Antigravity backend is queried), normalizes the `5h` and `weekly`
 buckets for the configured model group into the same rate-limit snapshot model,
 persists state to `GEMINI_NOTIFICATION_STATE`, and applies the same pre-reset,
 predicted-reset, confirmation-poll, grace-period, and weekly-exhaustion
-suppression rules. Transient CLI errors are logged as warnings without stopping
-the monitor loop.
+suppression rules. Both monitors run under independent supervision loops in
+`cli.py` and use a rotating log file (`RotatingFileHandler`); transient
+`TelegramApiError` send failures are logged and retried with a short cooldown
+without marking notifications as sent or terminating the sibling monitor.
+`GEMINI_NOTIFICATION_STATE` records `last_polled_at` on every successful poll.
+Transient CLI errors are logged as warnings without stopping the monitor loop;
+after repeated consecutive `GeminiUsageError` failures, a single deduplicated
+Telegram alert (`error_alert_notified_at`) is sent. If `agy` requires
+interactive authentication (including a timeout while waiting on the OAuth
+prompt), `GeminiRateLimitMonitor` logs a warning, sends one deduplicated
+Telegram notification (`auth_required_notified_at`), and pauses scheduled reset
+notifications from stale stored snapshots until a poll succeeds again. On
+recovery, the error/auth markers are cleared and the fresh usage windows are
+logged.
 
 ## Design constraints
 
@@ -86,5 +98,6 @@ the monitor loop.
 - Telegram media must remain server-side; do not add media downloads or uploads.
 - Preserve Telegram UTF-16 entity offsets when captions change.
 - Source messages with Telegram content protection must not be bypassed.
-- `tests/test_architecture.py` enforces the forwarder package's dependency
-  direction and call-cycle rules.
+- `tests/test_architecture.py` enforces the `tg_api`, forwarder, notification,
+  and setup packages' dependency direction, package boundary, and call-cycle
+  rules.

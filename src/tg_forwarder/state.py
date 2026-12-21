@@ -519,6 +519,20 @@ class StateStore:
         ).fetchall()
         return tuple(rows)
 
+    @classmethod
+    def _optional_timestamp(cls, value: datetime | None) -> str | None:
+        return cls._timestamp(value) if value is not None else None
+
+    def _upsert_cursor_in_transaction(self, source_id: int, message_id: int) -> None:
+        self._connection.execute(
+            """
+            INSERT INTO cursors(source_id, message_id) VALUES (?, ?)
+            ON CONFLICT(source_id) DO UPDATE SET
+                message_id = MAX(cursors.message_id, excluded.message_id)
+            """,
+            (source_id, message_id),
+        )
+
     def mark_pending(
         self,
         source_id: int,
@@ -533,7 +547,7 @@ class StateStore:
         is_forwarded: bool | None = None,
         duration_seconds: float | None = None,
     ) -> None:
-        timestamp = self._timestamp(message_at) if message_at is not None else None
+        timestamp = self._optional_timestamp(message_at)
         with self._connection:
             self._connection.execute(
                 """
@@ -638,7 +652,7 @@ class StateStore:
                     target_chat_id,
                     target_message_id,
                     block_id,
-                    self._timestamp(message_at) if message_at is not None else None,
+                    self._optional_timestamp(message_at),
                     author_key,
                     author_label,
                     origin_chat_id,
@@ -651,14 +665,7 @@ class StateStore:
                     message_id,
                 ),
             )
-            self._connection.execute(
-                """
-                INSERT INTO cursors(source_id, message_id) VALUES (?, ?)
-                ON CONFLICT(source_id) DO UPDATE SET
-                    message_id = MAX(cursors.message_id, excluded.message_id)
-                """,
-                (source_id, message_id),
-            )
+            self._upsert_cursor_in_transaction(source_id, message_id)
             if result.rowcount and block_id is not None:
                 timestamp = self._timestamp(message_at)
                 self._connection.execute(
@@ -729,14 +736,7 @@ class StateStore:
                     message_id,
                 ),
             )
-            self._connection.execute(
-                """
-                INSERT INTO cursors(source_id, message_id) VALUES (?, ?)
-                ON CONFLICT(source_id) DO UPDATE SET
-                    message_id = MAX(cursors.message_id, excluded.message_id)
-                """,
-                (source_id, message_id),
-            )
+            self._upsert_cursor_in_transaction(source_id, message_id)
 
     def pending_jobs(self) -> list[PendingJob]:
         rows = self._connection.execute(

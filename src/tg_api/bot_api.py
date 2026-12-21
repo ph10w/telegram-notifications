@@ -138,8 +138,8 @@ class _TelegramBotTransport:
             raise TelegramApiError("Telegram returned no ID for this bot.")
         return BotIdentity(bot_id, username)
 
-    def send_text(self, chat_id: int | str, text: str) -> None:
-        self.call(
+    def send_text(self, chat_id: int | str, text: str) -> Any:
+        return self.call(
             "sendMessage", chat_id=chat_id, text=text, disable_notification=False
         )
 

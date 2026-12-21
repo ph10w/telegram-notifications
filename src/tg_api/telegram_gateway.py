@@ -32,7 +32,7 @@ from telethon.tl.types import (
     MessageEntityUrl,
 )
 
-from tg_api.bot_gateway import BotChat, TelegramBotGateway
+from tg_api.bot_gateway import BotChat, TelegramBotGateway, extract_message_id
 from tg_api.errors import TelegramApiError
 
 LOGGER = logging.getLogger(__name__)
@@ -40,6 +40,23 @@ RELAY_TIMEOUT_SECONDS = 45
 type ChatRef = int | str
 TelegramBotApiError = TelegramApiError
 BotTarget = BotChat
+_BOT_ENTITY_TYPES: dict[type[Any], str] = {
+    MessageEntityMention: "mention",
+    MessageEntityHashtag: "hashtag",
+    MessageEntityUrl: "url",
+    MessageEntityEmail: "email",
+    MessageEntityBold: "bold",
+    MessageEntityItalic: "italic",
+    MessageEntityCode: "code",
+    MessageEntityPhone: "phone_number",
+    MessageEntityUnderline: "underline",
+    MessageEntityStrike: "strikethrough",
+    MessageEntityBlockquote: "blockquote",
+    MessageEntitySpoiler: "spoiler",
+    MessageEntityCustomEmoji: "custom_emoji",
+    MessageEntityTextUrl: "text_link",
+    MessageEntityPre: "pre",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,19 +76,9 @@ class ResolvedChats:
 def _bot_entities(entities: list[Any] | None) -> list[dict[str, object]] | None:
     if not entities:
         return None
-    entity_types: dict[type[Any], str] = {
-        MessageEntityMention: "mention", MessageEntityHashtag: "hashtag",
-        MessageEntityUrl: "url", MessageEntityEmail: "email",
-        MessageEntityBold: "bold", MessageEntityItalic: "italic",
-        MessageEntityCode: "code", MessageEntityPhone: "phone_number",
-        MessageEntityUnderline: "underline", MessageEntityStrike: "strikethrough",
-        MessageEntityBlockquote: "blockquote", MessageEntitySpoiler: "spoiler",
-        MessageEntityCustomEmoji: "custom_emoji", MessageEntityTextUrl: "text_link",
-        MessageEntityPre: "pre",
-    }
     converted: list[dict[str, object]] = []
     for entity in entities:
-        kind = entity_types.get(type(entity))
+        kind = _BOT_ENTITY_TYPES.get(type(entity))
         if kind is None:
             continue
         item: dict[str, object] = {
@@ -399,6 +406,4 @@ class TelegramGateway:
 
     @staticmethod
     def _message_id(message: object) -> int:
-        if not isinstance(message, dict) or not isinstance(message.get("message_id"), int):
-            raise TelegramBotApiError("Telegram lieferte keine Ziel-Nachrichten-ID.")
-        return message["message_id"]
+        return extract_message_id(message)

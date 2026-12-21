@@ -7,17 +7,13 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
-from tg_notification.codex_monitor import CodexRateLimitMonitor
+from notification_fakes import FlakySink, RecordingSink
+from tg_notification.codex_monitor import (
+    CodexRateLimitMonitor,
+    MultiAccountCodexRateLimitMonitor,
+    NOTIFICATION_RETRY_SECONDS,
+)
 from tg_notification.codex_app_server import AccountRateLimitResult
-from tg_notification.codex_monitor import MultiAccountCodexRateLimitMonitor
-
-
-class RecordingSink:
-    def __init__(self) -> None:
-        self.messages: list[str] = []
-
-    async def send_text(self, text: str) -> None:
-        self.messages.append(text)
 
 
 class RecordingReader:
@@ -144,12 +140,12 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
             )
             await monitor.observe(_rate_limits(used_percent=100, resets_at=reset_at))
 
-            with patch("tg_notification.codex_monitor.time.time", return_value=reset_at - 901):
+            with patch("tg_notification.rate_limit_monitor.time.time", return_value=reset_at - 901):
                 self.assertFalse(await monitor._send_due_scheduled_notifications())
-            with patch("tg_notification.codex_monitor.time.time", return_value=reset_at - 900):
+            with patch("tg_notification.rate_limit_monitor.time.time", return_value=reset_at - 900):
                 self.assertTrue(await monitor._send_due_scheduled_notifications())
                 self.assertFalse(await monitor._send_due_scheduled_notifications())
-            with patch("tg_notification.codex_monitor.time.time", return_value=reset_at):
+            with patch("tg_notification.rate_limit_monitor.time.time", return_value=reset_at):
                 self.assertTrue(await monitor._send_due_scheduled_notifications())
                 self.assertFalse(await monitor._send_due_scheduled_notifications())
 
@@ -170,7 +166,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
             )
             await monitor.observe(_rate_limits(used_percent=80, resets_at=reset_at))
 
-            with patch("tg_notification.codex_monitor.time.time", return_value=reset_at - 420):
+            with patch("tg_notification.rate_limit_monitor.time.time", return_value=reset_at - 420):
                 self.assertTrue(await monitor._send_due_scheduled_notifications())
 
             self.assertEqual(len(sink.messages), 1)
@@ -185,7 +181,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
             )
             await monitor.observe(_rate_limits(used_percent=80, resets_at=reset_at))
 
-            with patch("tg_notification.codex_monitor.time.time", return_value=reset_at - 30):
+            with patch("tg_notification.rate_limit_monitor.time.time", return_value=reset_at - 30):
                 self.assertTrue(await monitor._send_due_scheduled_notifications())
 
             self.assertEqual(len(sink.messages), 1)
@@ -203,7 +199,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 state_path=Path(directory) / "state.json",
             )
             with patch(
-                "tg_notification.codex_monitor.time.time",
+                "tg_notification.rate_limit_monitor.time.time",
                 return_value=reset_at + 3_601,
             ):
                 await monitor.observe(
@@ -243,7 +239,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
             with patch(
-                "tg_notification.codex_monitor.time.time",
+                "tg_notification.rate_limit_monitor.time.time",
                 return_value=reset_at + 64_800,
             ):
                 self.assertEqual(
@@ -275,7 +271,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
             with patch(
-                "tg_notification.codex_monitor.time.time",
+                "tg_notification.rate_limit_monitor.time.time",
                 return_value=reset_at + 64_801,
             ):
                 self.assertIsNone(
@@ -314,11 +310,11 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
 
-            with patch("tg_notification.codex_monitor.time.time", return_value=weekly_reset_at - 1_201):
+            with patch("tg_notification.rate_limit_monitor.time.time", return_value=weekly_reset_at - 1_201):
                 self.assertFalse(await monitor._send_due_scheduled_notifications())
-            with patch("tg_notification.codex_monitor.time.time", return_value=weekly_reset_at - 1_200):
+            with patch("tg_notification.rate_limit_monitor.time.time", return_value=weekly_reset_at - 1_200):
                 self.assertTrue(await monitor._send_due_scheduled_notifications())
-            with patch("tg_notification.codex_monitor.time.time", return_value=weekly_reset_at):
+            with patch("tg_notification.rate_limit_monitor.time.time", return_value=weekly_reset_at):
                 self.assertTrue(await monitor._send_due_scheduled_notifications())
 
             self.assertEqual(len(sink.messages), 2)
@@ -348,7 +344,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
             )
 
             self.assertIsNone(monitor._seconds_until_scheduled_notification())
-            with patch("tg_notification.codex_monitor.time.time", return_value=reset_at):
+            with patch("tg_notification.rate_limit_monitor.time.time", return_value=reset_at):
                 self.assertFalse(await monitor._send_due_scheduled_notifications())
 
             self.assertEqual(sink.messages, [])
@@ -372,7 +368,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                     weekly_resets_at=reset_at + 500_000,
                 )
             )
-            with patch("tg_notification.codex_monitor.time.time", return_value=reset_at - 600):
+            with patch("tg_notification.rate_limit_monitor.time.time", return_value=reset_at - 600):
                 self.assertEqual(
                     monitor._seconds_until_scheduled_notification(), 0.0
                 )
@@ -386,10 +382,10 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
 
-            with patch("tg_notification.codex_monitor.time.time", return_value=reset_at - 600):
+            with patch("tg_notification.rate_limit_monitor.time.time", return_value=reset_at - 600):
                 self.assertIsNone(monitor._seconds_until_scheduled_notification())
                 self.assertFalse(await monitor._send_due_scheduled_notifications())
-            with patch("tg_notification.codex_monitor.time.time", return_value=reset_at):
+            with patch("tg_notification.rate_limit_monitor.time.time", return_value=reset_at):
                 self.assertFalse(await monitor._send_due_scheduled_notifications())
 
             self.assertEqual(sink.messages, [])
@@ -446,7 +442,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
 
-            with patch("tg_notification.codex_monitor.time.time", return_value=reset_at):
+            with patch("tg_notification.rate_limit_monitor.time.time", return_value=reset_at):
                 self.assertTrue(await monitor._send_due_scheduled_notifications())
 
             self.assertEqual(len(sink.messages), 1)
@@ -578,7 +574,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(set(monitor._monitors), {"account-active", "account-inactive"})
             with patch(
-                "tg_notification.codex_monitor.time.time",
+                "tg_notification.rate_limit_monitor.time.time",
                 return_value=inactive_reset + 3_600,
             ):
                 for saved_monitor in monitor._monitors.values():
@@ -630,7 +626,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
 
             monitor._ensure_saved_account_monitors()
             with patch(
-                "tg_notification.codex_monitor.time.time",
+                "tg_notification.rate_limit_monitor.time.time",
                 return_value=reset_at + 3_600,
             ):
                 await monitor._monitor_for(
@@ -700,7 +696,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
             polled_at = payload["accounts"]["account-alpha-12345"]["last_polled_at"]
 
             with patch(
-                "tg_notification.codex_monitor.time.time", return_value=reset_at - 1
+                "tg_notification.rate_limit_monitor.time.time", return_value=reset_at - 1
             ):
                 await monitor._monitor_for(
                     "account-alpha-12345"
@@ -722,7 +718,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 state_path=Path(directory) / "state.json",
             )
             await monitor.observe(_rate_limits(used_percent=100, resets_at=reset_at))
-            with patch("tg_notification.codex_monitor.time.time", return_value=reset_at):
+            with patch("tg_notification.rate_limit_monitor.time.time", return_value=reset_at):
                 await monitor._send_due_scheduled_notifications()
 
             self.assertFalse(
@@ -741,10 +737,10 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 state_path=Path(directory) / "state.json",
             )
             await monitor.observe(_rate_limits(used_percent=100, resets_at=reset_at))
-            with patch("tg_notification.codex_monitor.time.time", return_value=reset_at):
+            with patch("tg_notification.rate_limit_monitor.time.time", return_value=reset_at):
                 await monitor._send_due_scheduled_notifications()
             with patch(
-                "tg_notification.codex_monitor.time.time",
+                "tg_notification.rate_limit_monitor.time.time",
                 return_value=reset_at + 15,
             ):
                 self.assertTrue(monitor._reset_confirmation_poll_due())
@@ -763,12 +759,12 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 _rate_limits(used_percent=100, resets_at=first_reset_at)
             )
             with patch(
-                "tg_notification.codex_monitor.time.time",
+                "tg_notification.rate_limit_monitor.time.time",
                 return_value=first_reset_at,
             ):
                 await monitor._send_due_scheduled_notifications()
             with patch(
-                "tg_notification.codex_monitor.time.time",
+                "tg_notification.rate_limit_monitor.time.time",
                 return_value=first_reset_at + 15,
             ):
                 monitor._mark_reset_confirmation_polled()
@@ -776,12 +772,12 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 _rate_limits(used_percent=50, resets_at=second_reset_at)
             )
             with patch(
-                "tg_notification.codex_monitor.time.time",
+                "tg_notification.rate_limit_monitor.time.time",
                 return_value=second_reset_at,
             ):
                 await monitor._send_due_scheduled_notifications()
             with patch(
-                "tg_notification.codex_monitor.time.time",
+                "tg_notification.rate_limit_monitor.time.time",
                 return_value=second_reset_at + 15,
             ):
                 self.assertTrue(monitor._reset_confirmation_poll_due())
@@ -800,13 +796,13 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
             await monitor.check_once()
 
             with patch(
-                "tg_notification.codex_monitor.time.time",
+                "tg_notification.rate_limit_monitor.time.time",
                 return_value=reset_at - 300,
             ):
                 self.assertIsNone(monitor._seconds_until_scheduled_notification())
                 self.assertFalse(await monitor._send_due_scheduled_notifications())
             with patch(
-                "tg_notification.codex_monitor.time.time",
+                "tg_notification.rate_limit_monitor.time.time",
                 return_value=reset_at + 15,
             ):
                 self.assertIsNone(monitor._seconds_until_confirmation_poll())
@@ -855,6 +851,36 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
         report = info.call_args.args[1]
         self.assertIn("5-Stunden-Fenster", report)
         self.assertIn("Wochenfenster", report)
+
+    async def test_telegram_error_keeps_notification_pending_with_retry_cooldown(
+        self,
+    ) -> None:
+        reset_at = 2_000_000_000
+        with tempfile.TemporaryDirectory() as directory:
+            sink = FlakySink(message="network down")
+            monitor = CodexRateLimitMonitor(
+                reader=RecordingReader([]),
+                sink=sink,
+                state_path=Path(directory) / "state.json",
+            )
+            await monitor.observe(_rate_limits(used_percent=100, resets_at=reset_at))
+
+            with (
+                patch("tg_notification.rate_limit_monitor.time.time", return_value=reset_at),
+                self.assertLogs("tg_notification.codex_monitor", level="WARNING"),
+            ):
+                self.assertFalse(await monitor._send_due_scheduled_notifications())
+                self.assertEqual(
+                    monitor._seconds_until_scheduled_notification(),
+                    NOTIFICATION_RETRY_SECONDS,
+                )
+
+            with patch(
+                "tg_notification.rate_limit_monitor.time.time",
+                return_value=reset_at + NOTIFICATION_RETRY_SECONDS,
+            ):
+                self.assertTrue(await monitor._send_due_scheduled_notifications())
+            self.assertEqual(sink.calls, 2)
 
 
 if __name__ == "__main__":

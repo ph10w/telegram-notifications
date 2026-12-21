@@ -12,3 +12,7 @@ class CodexAppServerError(RuntimeError):
 
 class GeminiUsageError(RuntimeError):
     """The local Antigravity/Gemini CLI could not be queried for usage."""
+
+
+class GeminiAuthRequiredError(GeminiUsageError):
+    """The local Antigravity/Gemini CLI requires interactive authentication."""

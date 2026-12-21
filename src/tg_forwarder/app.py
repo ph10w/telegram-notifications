@@ -2,7 +2,7 @@ import asyncio
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from tg_api.telegram_gateway import FloodWaitError, RPCError, TelegramGateway
@@ -24,240 +24,21 @@ CAPTION_LIMIT = 1024
 SOURCE_LINK_LABEL = "Ursprungsnachricht"
 
 
-def is_voice_message(message: Any, *, include_video_notes: bool = False) -> bool:
-    return bool(message.voice or (include_video_notes and message.video_note))
-
-
-def media_duration_seconds(message: Any) -> float | None:
-    """Return Telegram's media duration without downloading the media."""
-    duration = getattr(getattr(message, "file", None), "duration", None)
-    if duration is None:
-        media = getattr(message, "voice", None) or getattr(message, "video_note", None)
-        for attribute in getattr(media, "attributes", ()):
-            duration = getattr(attribute, "duration", None)
-            if duration is not None:
-                break
-    if duration is None:
-        return None
-    try:
-        return float(duration)
-    except (TypeError, ValueError):
-        return None
-
-
-def message_document_id(message: Any) -> int | None:
-    document_id = getattr(getattr(message, "document", None), "id", None)
-    return document_id if isinstance(document_id, int) else None
-
-
-def message_timestamp(message: Any) -> datetime:
-    forwarded = getattr(message, "fwd_from", None)
-    value = getattr(forwarded, "date", None) or getattr(message, "date", None)
-    if not isinstance(value, datetime):
-        return datetime.now(UTC)
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
-
-
-def telegram_message_link(
-    source_id: int, message_id: int, *, username: str | None = None
-) -> str | None:
-    if username:
-        return f"https://t.me/{username.lstrip('@')}/{message_id}"
-    marked_id = str(source_id)
-    if marked_id.startswith("-100"):
-        return f"https://t.me/c/{marked_id[4:]}/{message_id}"
-    return None
-
-
-async def message_author(message: Any) -> str:
-    _, label, _ = await message_author_details(message)
-    return label
-
-
-async def message_author_details(message: Any) -> tuple[str, str, frozenset[str]]:
-    post_author = (getattr(message, "post_author", None) or "").strip()
-    if post_author:
-        label = " ".join(post_author.splitlines())
-        key = f"signature:{label.casefold()}"
-        return key, label, frozenset({key})
-
-    sender = getattr(message, "sender", None)
-    get_sender = getattr(message, "get_sender", None)
-    if sender is None and callable(get_sender):
-        try:
-            sender = await get_sender()
-        except RPCError:
-            LOGGER.warning("Autor von Nachricht %s konnte nicht geladen werden", message.id)
-    if sender is None:
-        return "unknown", "Unbekannter Autor", frozenset({"unknown"})
-
-    return _entity_author_details(
-        sender,
-        getattr(message, "sender_id", None) or getattr(sender, "id", None),
-    )
-
-
-def _entity_author_details(
-    entity: Any,
-    entity_id: int | None = None,
-) -> tuple[str, str, frozenset[str]]:
-    name = " ".join(TelegramGateway.display_name(entity).splitlines()).strip()
-    if not name:
-        name = " ".join(
-            part
-            for part in (
-                (getattr(entity, "first_name", None) or "").strip(),
-                (getattr(entity, "last_name", None) or "").strip(),
-            )
-            if part
-        ) or (getattr(entity, "title", None) or "").strip()
-    username = (getattr(entity, "username", None) or "").strip().lstrip("@")
-    if name and username:
-        label = f"{name} (@{username})"
-    elif username:
-        label = f"@{username}"
-    else:
-        label = name or "Unbekannter Autor"
-
-    if entity_id is not None:
-        key = f"sender:{entity_id}"
-    elif username:
-        key = f"username:{username.casefold()}"
-    else:
-        key = f"label:{label.casefold()}"
-    identifiers = frozenset(
-        token
-        for token in (
-            f"sender:{entity_id}" if entity_id is not None else None,
-            f"username:{username.casefold()}" if username else None,
-            key,
-        )
-        if token is not None
-    )
-    return key, label, identifiers
-
-
-async def forwarded_author_details(message: Any) -> tuple[str, str, frozenset[str]]:
-    header = getattr(message, "fwd_from", None)
-    if header is None:
-        return await message_author_details(message)
-
-    post_author = (getattr(header, "post_author", None) or "").strip()
-    if post_author:
-        label = " ".join(post_author.splitlines())
-        key = f"forward-signature:{label.casefold()}"
-        return key, label, frozenset({key})
-
-    forward = getattr(message, "forward", None)
-    entity = None
-    entity_id: int | None = None
-    if forward is not None:
-        entity = getattr(forward, "sender", None) or getattr(forward, "chat", None)
-        entity_id = getattr(forward, "sender_id", None) or getattr(
-            forward, "chat_id", None
-        )
-        if entity is None:
-            getter = (
-                getattr(forward, "get_sender", None)
-                if getattr(forward, "sender_id", None) is not None
-                else getattr(forward, "get_chat", None)
-            )
-            if callable(getter):
-                try:
-                    entity = await getter()
-                except (RPCError, ValueError):
-                    LOGGER.warning(
-                        "Originalautor von Nachricht %s konnte nicht geladen werden",
-                        message.id,
-                    )
-    if entity is not None:
-        return _entity_author_details(
-            entity,
-            entity_id or getattr(entity, "id", None),
-        )
-
-    from_name = (
-        (getattr(header, "from_name", None) or "").strip()
-        or (getattr(header, "saved_from_name", None) or "").strip()
-    )
-    if from_name:
-        label = " ".join(from_name.splitlines())
-        key = f"forward-name:{label.casefold()}"
-        return key, label, frozenset({key})
-
-    from_id = getattr(header, "from_id", None)
-    if from_id is not None:
-        try:
-            key = f"sender:{TelegramGateway.peer_id(from_id)}"
-            return key, "Unbekannter Originalautor", frozenset({key})
-        except (TypeError, ValueError):
-            pass
-    return "forward:unknown", "Unbekannter Originalautor", frozenset({"forward:unknown"})
-
-
-def forwarded_origin(message: Any) -> tuple[int, int] | None:
-    header = getattr(message, "fwd_from", None)
-    if header is None:
-        return None
-
-    origin_peer = getattr(header, "saved_from_peer", None)
-    origin_message_id = getattr(header, "saved_from_msg_id", None)
-    if origin_peer is None or not isinstance(origin_message_id, int):
-        origin_peer = getattr(header, "from_id", None)
-        origin_message_id = getattr(header, "channel_post", None)
-    if origin_peer is None or not isinstance(origin_message_id, int):
-        return None
-    try:
-        return TelegramGateway.peer_id(origin_peer), origin_message_id
-    except (TypeError, ValueError):
-        return None
-
-
-def collection_header(author: str, count: int) -> str:
-    noun = "Sprachnachricht" if count == 1 else "Sprachnachrichten"
-    return f"👤 Autor: {author}\n🎙️ {count} {noun}"
-
-
-def linked_caption(
-    message: Any,
-    link: str,
-    *,
-    original_date: str | None = None,
-    author: str | None = None,
-) -> tuple[str, list[Any]]:
-    original = getattr(message, "raw_text", None) or ""
-    separator = "\n\n" if original else ""
-    label = original_date or SOURCE_LINK_LABEL
-    author_text = f"👤 Autor: {author}\n" if author else ""
-    link_text = f"🕒 {label}"
-    suffix = separator + author_text + link_text
-    caption = original + suffix
-    entities = list(getattr(message, "entities", None) or [])
-
-    if len(TelegramGateway.add_surrogate(caption)) > CAPTION_LIMIT:
-        suffix_length = len(TelegramGateway.add_surrogate(suffix))
-        available = max(0, CAPTION_LIMIT - suffix_length - 1)
-        shortened = TelegramGateway.add_surrogate(original)[:available]
-        if shortened and 0xD800 <= ord(shortened[-1]) <= 0xDBFF:
-            shortened = shortened[:-1]
-        original = (
-            TelegramGateway.del_surrogate(shortened).rstrip() + "…" if shortened else ""
-        )
-        separator = "\n\n" if original else ""
-        caption = original + separator + author_text + link_text
-        entities = []
-
-    label_prefix = original + separator + author_text + "🕒 "
-    entities.append(
-        TelegramGateway.make_text_link_entity(
-            offset=len(TelegramGateway.add_surrogate(label_prefix)),
-            length=len(TelegramGateway.add_surrogate(label)),
-            url=link,
-        )
-    )
-    return caption, entities
+from .messages import (
+    CAPTION_LIMIT,
+    SOURCE_LINK_LABEL,
+    collection_header,
+    forwarded_author_details,
+    forwarded_origin,
+    is_voice_message,
+    linked_caption,
+    media_duration_seconds,
+    message_author,
+    message_author_details,
+    message_document_id,
+    message_timestamp,
+    telegram_message_link,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,198 +114,257 @@ class VoiceForwarder:
             return
 
         message_at = message_timestamp(message)
-        block = (
-            self.state.voice_block(assigned_block_id)
-            if assigned_block_id is not None and not is_forwarded and allows_blocks
-            else None
+        block = self._assigned_block(
+            source_id,
+            assigned_block_id=assigned_block_id,
+            is_forwarded=is_forwarded,
+            allows_blocks=allows_blocks,
         )
+        if block is None:
+            block = await self._resolve_block_for_message(
+                source_id,
+                message,
+                is_voice=is_voice,
+                is_forwarded=is_forwarded,
+                allows_blocks=allows_blocks,
+                duration=duration,
+                message_at=message_at,
+            )
+            if block is None:
+                return
+
+        await self._forward_block_voice(
+            source_id,
+            message,
+            block=block,
+            message_at=message_at,
+            duration=duration,
+        )
+
+    def _assigned_block(
+        self,
+        source_id: int,
+        *,
+        assigned_block_id: int | None,
+        is_forwarded: bool,
+        allows_blocks: bool,
+    ) -> Any:
+        if assigned_block_id is None or is_forwarded or not allows_blocks:
+            return None
+        block = self.state.voice_block(assigned_block_id)
         if block is not None and (
             block.source_id != source_id or block.target_chat_id != self.target_id
         ):
-            block = None
+            return None
+        return block
 
-        if block is None:
-            active = self.state.active_voice_block(source_id)
-            author_key: str | None = None
-            author_label: str | None = None
-            author_identifiers: frozenset[str] | None = None
-            if is_voice:
-                author_key, author_label, author_identifiers = await (
-                    forwarded_author_details(message)
-                    if is_forwarded
-                    else message_author_details(message)
-                )
-            if self.target_id is None:
-                raise RuntimeError("Zielchat-ID ist nicht aufgelöst.")
-            decision = BlockPolicy(
-                minimum_voice_duration_seconds=(
-                    self.config.min_voice_duration_seconds
-                ),
-                target_chat_id=self.target_id,
-            ).decide(
-                MessageFacts(
-                    is_voice=is_voice,
-                    observed_at=message_at,
-                    duration_seconds=duration,
-                    author_key=author_key,
-                    is_forwarded=is_forwarded,
-                    allows_blocks=allows_blocks,
-                    duration_minimum_exempt=self.config.is_duration_exempt_author(
-                        author_identifiers
-                    ),
-                ),
-                CoreActiveBlock(
-                    author_key=active.author_key,
-                    target_chat_id=active.target_chat_id,
-                    non_voice_count=active.non_voice_count,
-                    last_voice_at=active.last_voice_at,
-                )
-                if active is not None
-                else None,
+    async def _resolve_block_for_message(
+        self,
+        source_id: int,
+        message: Any,
+        *,
+        is_voice: bool,
+        is_forwarded: bool,
+        allows_blocks: bool,
+        duration: float | None,
+        message_at: datetime,
+    ) -> Any:
+        active = self.state.active_voice_block(source_id)
+        author_key: str | None = None
+        author_label: str | None = None
+        author_identifiers: frozenset[str] | None = None
+        if is_voice:
+            author_key, author_label, author_identifiers = await (
+                forwarded_author_details(message)
+                if is_forwarded
+                else message_author_details(message)
             )
+        if self.target_id is None:
+            raise RuntimeError("Zielchat-ID ist nicht aufgelöst.")
+        decision = BlockPolicy(
+            minimum_voice_duration_seconds=self.config.min_voice_duration_seconds,
+            target_chat_id=self.target_id,
+        ).decide(
+            MessageFacts(
+                is_voice=is_voice,
+                observed_at=message_at,
+                duration_seconds=duration,
+                author_key=author_key,
+                is_forwarded=is_forwarded,
+                allows_blocks=allows_blocks,
+                duration_minimum_exempt=self.config.is_duration_exempt_author(
+                    author_identifiers
+                ),
+            ),
+            CoreActiveBlock(
+                author_key=active.author_key,
+                target_chat_id=active.target_chat_id,
+                non_voice_count=active.non_voice_count,
+                last_voice_at=active.last_voice_at,
+            )
+            if active is not None
+            else None,
+        )
 
-            if decision.close_reason is BlockCloseReason.TIMEOUT:
-                if active is not None:
-                    self.state.close_active_voice_block(
-                        source_id, active.last_observed_message_id
-                    )
-                LOGGER.info(
-                    "Voice-Block in Quelle %s nach vier Stunden Inaktivität geschlossen",
-                    source_id,
+        if decision.close_reason is BlockCloseReason.TIMEOUT:
+            if active is not None:
+                self.state.close_active_voice_block(
+                    source_id, active.last_observed_message_id
                 )
-                active = None
-            elif decision.close_reason in (
-                BlockCloseReason.DIFFERENT_AUTHOR_OR_TARGET,
-                BlockCloseReason.FORWARDED_MESSAGE,
-                BlockCloseReason.BLOCKS_DISABLED,
-            ):
-                self.state.close_active_voice_block(source_id, message.id)
-                active = None
+            LOGGER.info(
+                "Voice-Block in Quelle %s nach vier Stunden Inaktivität geschlossen",
+                source_id,
+            )
+            active = None
+        elif decision.close_reason in (
+            BlockCloseReason.DIFFERENT_AUTHOR_OR_TARGET,
+            BlockCloseReason.FORWARDED_MESSAGE,
+            BlockCloseReason.BLOCKS_DISABLED,
+        ):
+            self.state.close_active_voice_block(source_id, message.id)
+            active = None
 
-            match decision.action:
-                case MessageAction.SKIP_NON_VOICE:
-                    self.state.advance_cursor(source_id, message.id)
-                    return
-                case (
-                    MessageAction.RECORD_NON_VOICE
-                    | MessageAction.CLOSE_ON_NON_VOICE
-                ):
-                    should_close = (
-                        decision.action is MessageAction.CLOSE_ON_NON_VOICE
-                    )
-                    self.state.note_non_voice(
-                        source_id, message.id, close=should_close
-                    )
-                    if should_close:
-                        LOGGER.info(
-                            "Voice-Block in Quelle %s nach fünf "
-                            "Nicht-Voice-Nachrichten geschlossen",
-                            source_id,
-                        )
-                    self.state.advance_cursor(source_id, message.id)
-                    return
-                case MessageAction.IGNORE_SHORT_VOICE:
-                    minimum = self.config.min_voice_duration_seconds
-                    self.state.mark_ignored(
-                        source_id,
-                        message.id,
-                        f"Dauer {duration:g}s liegt unter dem Minimum von {minimum:g}s",
-                        message_at=message_at,
-                        author_key=author_key if is_forwarded else None,
-                        author_label=author_label if is_forwarded else None,
-                        is_forwarded=is_forwarded,
-                        duration_seconds=duration,
-                    )
+        match decision.action:
+            case MessageAction.SKIP_NON_VOICE:
+                self.state.advance_cursor(source_id, message.id)
+                return None
+            case MessageAction.RECORD_NON_VOICE | MessageAction.CLOSE_ON_NON_VOICE:
+                should_close = decision.action is MessageAction.CLOSE_ON_NON_VOICE
+                self.state.note_non_voice(
+                    source_id, message.id, close=should_close
+                )
+                if should_close:
                     LOGGER.info(
-                        "Kurze erste Sprachnachricht ignoriert "
-                        "(Quelle %s, Nachricht %s, %.1fs < %.1fs)",
+                        "Voice-Block in Quelle %s nach fünf "
+                        "Nicht-Voice-Nachrichten geschlossen",
                         source_id,
+                    )
+                self.state.advance_cursor(source_id, message.id)
+                return None
+            case MessageAction.IGNORE_SHORT_VOICE:
+                minimum = self.config.min_voice_duration_seconds
+                self.state.mark_ignored(
+                    source_id,
+                    message.id,
+                    f"Dauer {duration:g}s liegt unter dem Minimum von {minimum:g}s",
+                    message_at=message_at,
+                    author_key=author_key if is_forwarded else None,
+                    author_label=author_label if is_forwarded else None,
+                    is_forwarded=is_forwarded,
+                    duration_seconds=duration,
+                )
+                LOGGER.info(
+                    "Kurze erste Sprachnachricht ignoriert "
+                    "(Quelle %s, Nachricht %s, %.1fs < %.1fs)",
+                    source_id,
+                    message.id,
+                    duration,
+                    minimum,
+                )
+                return None
+            case MessageAction.FORWARD_STANDALONE:
+                if author_key is None or author_label is None:
+                    raise RuntimeError("Autor der Voice-Nachricht fehlt.")
+                if self.config.min_voice_duration_seconds > 0 and duration is None:
+                    LOGGER.warning(
+                        "Dauer der weitergeleiteten Nachricht %s aus Quelle %s "
+                        "nicht ermittelbar; Nachricht wird verarbeitet",
                         message.id,
-                        duration,
-                        minimum,
-                    )
-                    return
-                case MessageAction.FORWARD_STANDALONE:
-                    if author_key is None or author_label is None:
-                        raise RuntimeError("Autor der Voice-Nachricht fehlt.")
-                    if (
-                        self.config.min_voice_duration_seconds > 0
-                        and duration is None
-                    ):
-                        LOGGER.warning(
-                            "Dauer der weitergeleiteten Nachricht %s aus Quelle %s "
-                            "nicht ermittelbar; Nachricht wird verarbeitet",
-                            message.id,
-                            source_id,
-                        )
-                    await self._forward_voice_without_block(
                         source_id,
-                        message,
-                        message_at=message_at,
-                        author_key=author_key,
-                        author_label=author_label,
-                        duration_seconds=duration,
                     )
-                    return
-                case MessageAction.JOIN_BLOCK:
-                    if active is None:
-                        raise RuntimeError("Aktiver Voice-Block fehlt.")
-                    block = active
-                case MessageAction.START_BLOCK:
-                    if author_key is None or author_label is None:
-                        raise RuntimeError("Autor der Voice-Nachricht fehlt.")
-                    if (
-                        self.config.min_voice_duration_seconds > 0
-                        and duration is None
-                    ):
-                        LOGGER.warning(
-                            "Dauer nicht ermittelbar; Nachricht %s aus Quelle %s "
-                            "eröffnet einen Voice-Block",
-                            message.id,
-                            source_id,
-                        )
+                await self._forward_voice_without_block(
+                    source_id,
+                    message,
+                    message_at=message_at,
+                    author_key=author_key,
+                    author_label=author_label,
+                    duration_seconds=duration,
+                )
+                return None
+            case MessageAction.JOIN_BLOCK:
+                if active is None:
+                    raise RuntimeError("Aktiver Voice-Block fehlt.")
+                return active
+            case MessageAction.START_BLOCK:
+                if author_key is None or author_label is None:
+                    raise RuntimeError("Autor der Voice-Nachricht fehlt.")
+                return await self._start_voice_block(
+                    source_id,
+                    message,
+                    author_key=author_key,
+                    author_label=author_label,
+                    message_at=message_at,
+                    duration=duration,
+                )
+            case _:
+                raise RuntimeError(
+                    f"Unbekannte Nachrichtenaktion: {decision.action!r}"
+                )
 
-                    self.state.mark_pending(
-                        source_id,
-                        message.id,
-                        message_at=message_at,
-                        is_forwarded=False,
-                        duration_seconds=duration,
-                    )
-                    try:
-                        header = await self.client.send_message(
-                            self.target,
-                            collection_header(author_label, 1),
-                            parse_mode=None,
-                        )
-                        header_id = getattr(header, "id", None)
-                        if not isinstance(header_id, int):
-                            raise RuntimeError("Ziel-ID der Sammelnachricht fehlt.")
-                        block = self.state.create_voice_block(
-                            source_id,
-                            author_key,
-                            author_label,
-                            self.target_id,
-                            header_id,
-                            message.id,
-                            message_at,
-                        )
-                    except Exception as exc:
-                        self.state.mark_failed(
-                            source_id, message.id, f"{type(exc).__name__}: {exc}"
-                        )
-                        LOGGER.exception(
-                            "Sammelnachricht fehlgeschlagen "
-                            "(Quelle %s, Nachricht %s)",
-                            source_id,
-                            message.id,
-                        )
-                        return
-                case _:
-                    raise RuntimeError(
-                        f"Unbekannte Nachrichtenaktion: {decision.action!r}"
-                    )
+    async def _start_voice_block(
+        self,
+        source_id: int,
+        message: Any,
+        *,
+        author_key: str,
+        author_label: str,
+        message_at: datetime,
+        duration: float | None,
+    ) -> Any:
+        if self.target_id is None:
+            raise RuntimeError("Zielchat-ID ist nicht aufgelöst.")
+        if self.config.min_voice_duration_seconds > 0 and duration is None:
+            LOGGER.warning(
+                "Dauer nicht ermittelbar; Nachricht %s aus Quelle %s "
+                "eröffnet einen Voice-Block",
+                message.id,
+                source_id,
+            )
+        self.state.mark_pending(
+            source_id,
+            message.id,
+            message_at=message_at,
+            is_forwarded=False,
+            duration_seconds=duration,
+        )
+        try:
+            header = await self.client.send_message(
+                self.target,
+                collection_header(author_label, 1),
+                parse_mode=None,
+            )
+            header_id = getattr(header, "id", None)
+            if not isinstance(header_id, int):
+                raise RuntimeError("Ziel-ID der Sammelnachricht fehlt.")
+            return self.state.create_voice_block(
+                source_id,
+                author_key,
+                author_label,
+                self.target_id,
+                header_id,
+                message.id,
+                message_at,
+            )
+        except Exception as exc:
+            self.state.mark_failed(
+                source_id, message.id, f"{type(exc).__name__}: {exc}"
+            )
+            LOGGER.exception(
+                "Sammelnachricht fehlgeschlagen (Quelle %s, Nachricht %s)",
+                source_id,
+                message.id,
+            )
+            return None
 
+    async def _forward_block_voice(
+        self,
+        source_id: int,
+        message: Any,
+        *,
+        block: Any,
+        message_at: datetime,
+        duration: float | None,
+    ) -> None:
         self.state.mark_pending(
             source_id,
             message.id,
@@ -536,7 +376,9 @@ class VoiceForwarder:
         try:
             target_message_id = await self._send_with_retry(source_id, message)
         except Exception as exc:
-            self.state.mark_failed(source_id, message.id, f"{type(exc).__name__}: {exc}")
+            self.state.mark_failed(
+                source_id, message.id, f"{type(exc).__name__}: {exc}"
+            )
             LOGGER.exception(
                 "Weiterleitung fehlgeschlagen (Quelle %s, Nachricht %s)",
                 source_id,

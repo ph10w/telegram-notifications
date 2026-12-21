@@ -11,6 +11,12 @@ from .errors import TelegramApiError
 type ChatRef = int | str
 
 
+def extract_message_id(message: object) -> int:
+    if not isinstance(message, dict) or not isinstance(message.get("message_id"), int):
+        raise TelegramApiError("Telegram lieferte keine Ziel-Nachrichten-ID.")
+    return message["message_id"]
+
+
 @dataclass(frozen=True, slots=True)
 class PrivateChatSetup:
     identity: BotIdentity
@@ -75,11 +81,9 @@ class TelegramBotGateway:
 
     async def send_target_message(self, text: str) -> int:
         result = await asyncio.to_thread(
-            self._transport.call,
-            "sendMessage",
-            chat_id=self._require_target_chat(),
-            text=text,
-            disable_notification=False,
+            self._transport.send_text,
+            self._require_target_chat(),
+            text,
         )
         return self._message_id(result)
 
@@ -184,6 +188,4 @@ class TelegramBotGateway:
 
     @staticmethod
     def _message_id(message: object) -> int:
-        if not isinstance(message, dict) or not isinstance(message.get("message_id"), int):
-            raise TelegramApiError("Telegram lieferte keine Ziel-Nachrichten-ID.")
-        return message["message_id"]
+        return extract_message_id(message)

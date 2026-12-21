@@ -3,13 +3,13 @@
 import json
 import logging
 import os
-import tempfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from .errors import CodexAppServerError
+from .json_state import write_text_atomic
 
 LOGGER = logging.getLogger(__name__)
 AUTH_FILE_NAME = "auth.json"
@@ -57,24 +57,7 @@ def _read_auth(path: Path) -> dict[str, Any] | None:
 
 
 def _write_private_file(path: Path, contents: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w",
-            encoding="utf-8",
-            newline="",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as temporary:
-            temporary.write(contents)
-            temporary_path = Path(temporary.name)
-        temporary_path.replace(path)
-    finally:
-        if temporary_path is not None and temporary_path.exists():
-            temporary_path.unlink()
+    write_text_atomic(path, contents)
 
 
 class CodexAccountProfileStore:

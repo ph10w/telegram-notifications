@@ -6,10 +6,11 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from tg_notification.errors import GeminiUsageError
+from tg_notification.errors import GeminiAuthRequiredError, GeminiUsageError
 from tg_notification.gemini_usage import (
     GeminiUsageClient,
     GeminiUsageRateLimitReader,
+    _SubprocessTimeoutError,
     _subprocess_options,
     normalize_gemini_usage_payload,
 )
@@ -212,6 +213,53 @@ class GeminiUsageClientTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(payload["status"], "SUCCESS")
         job_runner.assert_called_once()
+
+    async def test_reports_timeout_instead_of_start_error_on_windows(self) -> None:
+        client = GeminiUsageClient(("agy", "-p", "/usage"))
+        with (
+            patch("tg_notification.gemini_usage.sys.platform", "win32"),
+            patch(
+                "tg_notification.gemini_usage._run_windows_no_child_process",
+                side_effect=_SubprocessTimeoutError(b"", b""),
+            ),
+        ):
+            with self.assertRaisesRegex(GeminiUsageError, "Zeitüberschreitung"):
+                await client.read_usage()
+
+    async def test_raises_auth_required_when_timeout_output_prompts_oauth(self) -> None:
+        client = GeminiUsageClient(("agy", "-p", "/usage"))
+        oauth_prompt = (
+            b"Authentication required. Please visit the URL to log in:\n"
+            b"Waiting for authentication (timeout 60s)...\n"
+        )
+        with (
+            patch("tg_notification.gemini_usage.sys.platform", "win32"),
+            patch(
+                "tg_notification.gemini_usage._run_windows_no_child_process",
+                side_effect=_SubprocessTimeoutError(oauth_prompt, b""),
+            ),
+        ):
+            with self.assertRaises(GeminiAuthRequiredError):
+                await client.read_usage()
+
+    async def test_raises_auth_required_on_error_output(self) -> None:
+        fake_process = MagicMock()
+        fake_process.returncode = 1
+        fake_process.communicate = AsyncMock(
+            return_value=(b"You are not logged into Antigravity.", b"")
+        )
+        client = GeminiUsageClient(("agy", "-p", "/usage"))
+        with (
+            patch(
+                "tg_notification.gemini_usage._run_windows_no_child_process",
+                return_value=None,
+            ),
+            patch(
+                "asyncio.create_subprocess_exec", AsyncMock(return_value=fake_process)
+            ),
+        ):
+            with self.assertRaises(GeminiAuthRequiredError):
+                await client.read_usage()
 
     async def test_reader_normalizes_client_output(self) -> None:
         fake_client = MagicMock()

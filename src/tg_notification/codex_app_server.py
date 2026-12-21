@@ -1,144 +1,43 @@
 import asyncio
 import json
 import logging
-import math
 import os
 import subprocess
 import sys
 from contextlib import suppress
-from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Callable, Mapping
 
-from .errors import CodexAppServerError
 from .codex_accounts import CodexAccountProfileStore
+from .errors import CodexAppServerError
+from .rate_limits import (
+    AccountRateLimitResult,
+    RateLimitReader,
+    RateLimitSnapshot,
+    RateLimitWindow,
+    extract_rate_limit_snapshot,
+    extract_rate_limit_windows,
+)
 
 LOGGER = logging.getLogger(__name__)
 APP_SERVER_SHUTDOWN_TIMEOUT = 5
 
-
-@dataclass(frozen=True, slots=True)
-class RateLimitSnapshot:
-    limit_id: str
-    used_percent: float
-    window_duration_minutes: int | None
-    resets_at: int | None
-
-
-@dataclass(frozen=True, slots=True)
-class RateLimitWindow:
-    name: str
-    used_percent: float
-    window_duration_minutes: int | None
-    resets_at: int | None
-
-
-class RateLimitReader(Protocol):
-    async def read_rate_limits(self) -> dict[str, Any]: ...
-
-
-@dataclass(frozen=True, slots=True)
-class AccountRateLimitResult:
-    account_id: str
-    payload: dict[str, Any]
-    account_email: str | None = None
-
-
-class AccountRateLimitReader(Protocol):
-    async def read_all_rate_limits(self) -> tuple[AccountRateLimitResult, ...]: ...
+__all__ = [
+    "AccountRateLimitResult",
+    "CodexAccountRateLimitReader",
+    "CodexAppServerClient",
+    "CodexAppServerRateLimitReader",
+    "RateLimitReader",
+    "RateLimitSnapshot",
+    "RateLimitWindow",
+    "extract_rate_limit_snapshot",
+    "extract_rate_limit_windows",
+]
 
 
 def _app_server_subprocess_options() -> dict[str, int]:
     if sys.platform == "win32":
         return {"creationflags": subprocess.CREATE_NO_WINDOW}
     return {}
-
-
-def _number(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    converted = float(value)
-    return converted if math.isfinite(converted) else None
-
-
-def extract_rate_limit_snapshot(
-    payload: object,
-    *,
-    limit_id: str = "codex",
-    window_minutes: int = 300,
-) -> RateLimitSnapshot | None:
-    if not isinstance(payload, dict):
-        return None
-
-    buckets = payload.get("rateLimitsByLimitId")
-    if isinstance(buckets, dict):
-        bucket = buckets.get(limit_id)
-    else:
-        bucket = payload.get("rateLimits")
-        if isinstance(bucket, dict):
-            returned_limit_id = bucket.get("limitId")
-            if returned_limit_id is not None and returned_limit_id != limit_id:
-                return None
-    if not isinstance(bucket, dict):
-        return None
-
-    for name in ("primary", "secondary"):
-        window = bucket.get(name)
-        if not isinstance(window, dict):
-            continue
-        used_percent = _number(window.get("usedPercent"))
-        if used_percent is None or not 0 <= used_percent <= 100:
-            continue
-        duration_value = _number(window.get("windowDurationMins"))
-        duration = int(duration_value) if duration_value is not None else None
-        if duration != window_minutes:
-            continue
-        reset_value = _number(window.get("resetsAt"))
-        resets_at = int(reset_value) if reset_value is not None else None
-        return RateLimitSnapshot(
-            limit_id=limit_id,
-            used_percent=used_percent,
-            window_duration_minutes=duration,
-            resets_at=resets_at,
-        )
-    return None
-
-
-def extract_rate_limit_windows(
-    payload: object, *, limit_id: str = "codex"
-) -> tuple[RateLimitWindow, ...]:
-    if not isinstance(payload, dict):
-        return ()
-
-    buckets = payload.get("rateLimitsByLimitId")
-    if isinstance(buckets, dict):
-        bucket = buckets.get(limit_id)
-    else:
-        bucket = payload.get("rateLimits")
-        if isinstance(bucket, dict) and bucket.get("limitId") not in (None, limit_id):
-            return ()
-    if not isinstance(bucket, dict):
-        return ()
-
-    windows: list[RateLimitWindow] = []
-    for name in ("primary", "secondary"):
-        window = bucket.get(name)
-        if not isinstance(window, dict):
-            continue
-        used_percent = _number(window.get("usedPercent"))
-        if used_percent is None or not 0 <= used_percent <= 100:
-            continue
-        duration_value = _number(window.get("windowDurationMins"))
-        duration = int(duration_value) if duration_value is not None else None
-        reset_value = _number(window.get("resetsAt"))
-        windows.append(
-            RateLimitWindow(
-                name=name,
-                used_percent=used_percent,
-                window_duration_minutes=duration,
-                resets_at=int(reset_value) if reset_value is not None else None,
-            )
-        )
-    return tuple(windows)
 
 
 class CodexAppServerClient:

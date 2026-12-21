@@ -2,6 +2,8 @@ import argparse
 import asyncio
 import logging
 import sys
+from collections.abc import Awaitable, Callable
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from tg_api.bot_gateway import TelegramBotGateway
@@ -15,6 +17,11 @@ from .errors import CodexAppServerError, GeminiUsageError
 from .gemini_monitor import GeminiRateLimitMonitor
 from .gemini_usage import GeminiUsageRateLimitReader
 from .sinks import TelegramNotificationSink
+
+LOGGER = logging.getLogger(__name__)
+LOG_MAX_BYTES = 2_000_000
+LOG_BACKUP_COUNT = 3
+MONITOR_RESTART_DELAY_SECONDS = 60.0
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -41,7 +48,12 @@ def _configure_logging(level: str, log_path: Path) -> None:
         raise NotificationConfigError(f"Unbekanntes LOG_LEVEL: {level}")
     try:
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        handler = logging.FileHandler(log_path, encoding="utf-8")
+        handler = RotatingFileHandler(
+            log_path,
+            maxBytes=LOG_MAX_BYTES,
+            backupCount=LOG_BACKUP_COUNT,
+            encoding="utf-8",
+        )
     except OSError as exc:
         raise NotificationConfigError(
             f"Benachrichtigungslog kann nicht geöffnet werden: {log_path}"
@@ -60,6 +72,27 @@ async def _send_text(config: NotificationConfig, text: str) -> None:
     await sink.send_text(text)
 
 
+async def _supervise_monitor(
+    name: str,
+    run_once: Callable[[], Awaitable[None]],
+    *,
+    restart_delay_seconds: float = MONITOR_RESTART_DELAY_SECONDS,
+) -> None:
+    while True:
+        try:
+            await run_once()
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOGGER.exception(
+                "Unerwarteter Fehler im %s-Monitor; Neustart in %g Sekunden.",
+                name,
+                restart_delay_seconds,
+            )
+            await asyncio.sleep(restart_delay_seconds)
+
+
 async def _run_monitors(config: NotificationConfig) -> None:
     sink = TelegramNotificationSink(
         TelegramBotGateway(config.bot_token, config.target_chat)
@@ -76,7 +109,7 @@ async def _run_monitors(config: NotificationConfig) -> None:
         poll_seconds=config.codex_poll_seconds,
         profile_store=profile_store,
     )
-    tasks = [codex_monitor.run()]
+    tasks = [_supervise_monitor("Codex", codex_monitor.run)]
     if config.gemini_enabled:
         gemini_monitor = GeminiRateLimitMonitor(
             GeminiUsageRateLimitReader(
@@ -88,7 +121,7 @@ async def _run_monitors(config: NotificationConfig) -> None:
             group_name=config.gemini_usage_group,
             poll_seconds=config.gemini_poll_seconds,
         )
-        tasks.append(gemini_monitor.run())
+        tasks.append(_supervise_monitor("Gemini", gemini_monitor.run))
     await asyncio.gather(*tasks)
 
 
