@@ -2,19 +2,23 @@ import asyncio
 import ctypes
 import ctypes.wintypes
 import functools
+import inspect
 import json
 import logging
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from contextlib import suppress
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from .errors import GeminiAuthRequiredError, GeminiUsageError
+from .rate_limits import AccountRateLimitResult
 
 LOGGER = logging.getLogger(__name__)
 
@@ -44,6 +48,11 @@ _AUTH_REQUIRED_MARKERS = (
     "not logged into antigravity",
     "accounts.google.com/o/oauth2/auth",
 )
+_AUTH_EMAIL_PATTERNS = (
+    re.compile(r"applyAuthResult:\s*email=([^\s,]+)"),
+    re.compile(r"authenticated successfully as\s+([^\s]+)"),
+)
+_LOG_FILE_FLAGS = ("--log-file", "--cli_log_file", "--cli-log-file")
 _CREATE_SUSPENDED = 0x00000004
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 _JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008
@@ -380,6 +389,40 @@ def _usage_error_detail(
     return None
 
 
+def _command_has_log_file_flag(command: tuple[str, ...]) -> bool:
+    for arg in command[1:]:
+        if arg in _LOG_FILE_FLAGS:
+            return True
+        if any(arg.startswith(f"{flag}=") for flag in _LOG_FILE_FLAGS):
+            return True
+    return False
+
+
+def _command_with_log_file(command: tuple[str, ...], log_path: Path) -> tuple[str, ...]:
+    if not command or _command_has_log_file_flag(command):
+        return command
+    return (command[0], "--log-file", str(log_path), *command[1:])
+
+
+def extract_account_email_from_log(log_text: str) -> str | None:
+    """Extract the authenticated Google account email from an ``agy`` log."""
+    for pattern in _AUTH_EMAIL_PATTERNS:
+        matches = pattern.findall(log_text)
+        if matches:
+            candidate = str(matches[-1]).strip()
+            if candidate and "@" in candidate:
+                return candidate
+    return None
+
+
+def _read_account_email_from_log_file(log_path: Path) -> str | None:
+    try:
+        log_text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return extract_account_email_from_log(log_text)
+
+
 def _clean_environment(
     overrides: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
@@ -406,7 +449,28 @@ class GeminiUsageClient:
         self._timeout_seconds = timeout_seconds
 
     async def read_usage(self) -> dict[str, Any]:
-        returncode, stdout_bytes, stderr_bytes = await self._run_command()
+        payload, _ = await self.read_usage_with_email()
+        return payload
+
+    async def read_usage_with_email(self) -> tuple[dict[str, Any], str | None]:
+        log_temp_dir: tempfile.TemporaryDirectory[str] | None = None
+        command = self._command
+        log_path: Path | None = None
+        if command and not _command_has_log_file_flag(command):
+            log_temp_dir = tempfile.TemporaryDirectory(prefix="tg-agy-log-")
+            log_path = Path(log_temp_dir.name) / "agy.log"
+            command = _command_with_log_file(command, log_path)
+        try:
+            returncode, stdout_bytes, stderr_bytes = await self._run_command(command)
+            account_email = (
+                _read_account_email_from_log_file(log_path)
+                if log_path is not None
+                else None
+            )
+        finally:
+            if log_temp_dir is not None:
+                with suppress(OSError):
+                    log_temp_dir.cleanup()
 
         stdout_text = stdout_bytes.decode("utf-8", errors="replace")
         stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
@@ -420,15 +484,18 @@ class GeminiUsageClient:
                 raise _auth_required_error()
             raise GeminiUsageError(error_detail)
         assert payload is not None
-        return payload
+        return payload, account_email
 
-    async def _run_command(self) -> tuple[int, bytes, bytes]:
+    async def _run_command(
+        self, command: tuple[str, ...] | None = None
+    ) -> tuple[int, bytes, bytes]:
+        effective_command = self._command if command is None else command
         cwd = tempfile.gettempdir()
         if sys.platform == "win32":
             try:
                 isolated_result = await asyncio.to_thread(
                     _run_windows_no_child_process,
-                    self._command,
+                    effective_command,
                     environment=self._environment,
                     cwd=cwd,
                     timeout_seconds=self._timeout_seconds,
@@ -446,7 +513,7 @@ class GeminiUsageClient:
                 ) from exc
             if isolated_result is not None:
                 return isolated_result
-        return await self._run_asyncio_subprocess(cwd)
+        return await self._run_asyncio_subprocess(cwd, effective_command)
 
     @staticmethod
     def _raise_for_timeout(
@@ -461,10 +528,13 @@ class GeminiUsageClient:
             "Antigravity-CLI."
         ) from cause
 
-    async def _run_asyncio_subprocess(self, cwd: str) -> tuple[int, bytes, bytes]:
+    async def _run_asyncio_subprocess(
+        self, cwd: str, command: tuple[str, ...] | None = None
+    ) -> tuple[int, bytes, bytes]:
+        effective_command = self._command if command is None else command
         try:
             process = await asyncio.create_subprocess_exec(
-                *self._command,
+                *effective_command,
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -564,13 +634,35 @@ class GeminiUsageRateLimitReader:
         self._client_factory = client_factory or self._create_client
 
     async def read_rate_limits(self) -> dict[str, Any]:
+        payload, _ = await self.read_rate_limits_with_email()
+        return payload
+
+    async def read_rate_limits_with_email(
+        self,
+    ) -> tuple[dict[str, Any], str | None]:
         client = self._client_factory(self._command)
-        raw_payload = await client.read_usage()
-        return normalize_gemini_usage_payload(
+        combined_reader = getattr(client, "read_usage_with_email", None)
+        if inspect.iscoroutinefunction(combined_reader):
+            raw_payload, account_email = await combined_reader()
+        else:
+            raw_payload = await client.read_usage()
+            account_email = None
+        normalized = normalize_gemini_usage_payload(
             raw_payload,
             group_name=self._group_name,
             limit_id=self._limit_id,
         )
+        return normalized, account_email
+
+    async def read_active_rate_limits(self) -> tuple[AccountRateLimitResult, ...]:
+        payload, account_email = await self.read_rate_limits_with_email()
+        cleaned_email = (
+            account_email.strip()
+            if isinstance(account_email, str) and account_email.strip()
+            else None
+        )
+        account_id = cleaned_email.lower() if cleaned_email is not None else "default"
+        return (AccountRateLimitResult(account_id, payload, cleaned_email),)
 
     @staticmethod
     def _create_client(command: tuple[str, ...]) -> GeminiUsageClient:

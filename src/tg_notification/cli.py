@@ -14,7 +14,7 @@ from .codex_app_server import CodexAccountRateLimitReader
 from .codex_monitor import MultiAccountCodexRateLimitMonitor
 from .config import NotificationConfig, NotificationConfigError
 from .errors import CodexAppServerError, GeminiUsageError
-from .gemini_monitor import GeminiRateLimitMonitor
+from .gemini_monitor import MultiAccountGeminiRateLimitMonitor
 from .gemini_usage import GeminiUsageRateLimitReader
 from .sinks import TelegramNotificationSink
 
@@ -111,7 +111,7 @@ async def _run_monitors(config: NotificationConfig) -> None:
     )
     tasks = [_supervise_monitor("Codex", codex_monitor.run)]
     if config.gemini_enabled:
-        gemini_monitor = GeminiRateLimitMonitor(
+        gemini_monitor = MultiAccountGeminiRateLimitMonitor(
             GeminiUsageRateLimitReader(
                 config.gemini_usage_command,
                 group_name=config.gemini_usage_group,

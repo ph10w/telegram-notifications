@@ -11,7 +11,9 @@ from tg_notification.gemini_usage import (
     GeminiUsageClient,
     GeminiUsageRateLimitReader,
     _SubprocessTimeoutError,
+    _command_with_log_file,
     _subprocess_options,
+    extract_account_email_from_log,
     normalize_gemini_usage_payload,
 )
 
@@ -274,6 +276,76 @@ class GeminiUsageClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["rateLimits"]["limitId"], "gemini")
         self.assertEqual(result["rateLimits"]["primary"]["windowDurationMins"], 300)
         self.assertEqual(result["rateLimits"]["secondary"]["windowDurationMins"], 10_080)
+
+    async def test_extracts_account_email_from_log_and_returns_account_result(
+        self,
+    ) -> None:
+        log_text = (
+            "I1221 19:44:59.975271 1 server_oauth.go:385] "
+            "applyAuthResult: email=Alice@Example.com, authMethod=consumer, quotaProject=\n"
+        )
+        self.assertEqual(
+            extract_account_email_from_log(log_text), "Alice@Example.com"
+        )
+        self.assertEqual(
+            extract_account_email_from_log(
+                "I1221 19:44:59 1 server_oauth.go:403] OAuth: authenticated successfully as bob@example.com"
+            ),
+            "bob@example.com",
+        )
+        self.assertIsNone(extract_account_email_from_log("no auth info here"))
+
+        from pathlib import Path
+
+        wrapped = _command_with_log_file(("agy", "-p", "/usage"), Path("temp.log"))
+        self.assertEqual(wrapped, ("agy", "--log-file", "temp.log", "-p", "/usage"))
+        already_logged = ("agy", "--log-file", "custom.log", "-p", "/usage")
+        self.assertEqual(
+            _command_with_log_file(already_logged, Path("temp.log")), already_logged
+        )
+
+        fake_client = MagicMock()
+        fake_client.read_usage_with_email = AsyncMock(
+            return_value=(_sample_agy_usage_payload(), "Alice@Example.com")
+        )
+        reader = GeminiUsageRateLimitReader(
+            ("agy",),
+            client_factory=lambda _cmd: fake_client,
+        )
+        results = await reader.read_active_rate_limits()
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].account_id, "alice@example.com")
+        self.assertEqual(results[0].account_email, "Alice@Example.com")
+        self.assertEqual(results[0].payload["rateLimits"]["limitId"], "gemini")
+
+    async def test_read_usage_with_email_cleans_up_temp_log_file(self) -> None:
+        captured_log_paths: list[str] = []
+
+        def fake_runner(command: tuple[str, ...], **kwargs: object) -> tuple[int, bytes, bytes]:
+            log_index = command.index("--log-file") + 1
+            log_path = command[log_index]
+            captured_log_paths.append(log_path)
+            with open(log_path, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "I1221 19:44:59 1 server_oauth.go:385] "
+                    "applyAuthResult: email=alice@example.com, authMethod=consumer\n"
+                )
+            return (0, b'{"status":"SUCCESS","command":{"name":"usage"}}', b"")
+
+        client = GeminiUsageClient(("agy", "-p", "/usage"))
+        with (
+            patch("tg_notification.gemini_usage.sys.platform", "win32"),
+            patch(
+                "tg_notification.gemini_usage._run_windows_no_child_process",
+                side_effect=fake_runner,
+            ),
+        ):
+            payload, email = await client.read_usage_with_email()
+
+        self.assertEqual(payload["status"], "SUCCESS")
+        self.assertEqual(email, "alice@example.com")
+        self.assertEqual(len(captured_log_paths), 1)
+        self.assertFalse(os.path.exists(captured_log_paths[0]))
 
 
 if __name__ == "__main__":

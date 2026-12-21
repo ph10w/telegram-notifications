@@ -67,24 +67,28 @@ polling them. Unused
 windows do not schedule reset work.
 
 When `GEMINI_MONITOR_ENABLED` is enabled (the default), `tg-notification run`
-concurrently runs a Gemini Models quota monitor alongside the Codex monitor.
-Each poll invokes the local Antigravity CLI (`agy`) non-interactively with
+concurrently runs a multi-account Gemini Models quota monitor alongside the
+Codex monitor. Each poll invokes the local Antigravity CLI (`agy`)
+non-interactively with `--log-file <temp>`,
 `--settings '{"modelProvider":""}' -p /usage --output-format json` (and with
 `GEMINI_API_KEY` / `GOOGLE_API_KEY` stripped from the subprocess environment so
-the signed-in Antigravity backend is queried), normalizes the `5h` and `weekly`
+the signed-in Antigravity backend is queried), extracts the active account email
+from the temporary log file before deleting it, normalizes the `5h` and `weekly`
 buckets for the configured model group into the same rate-limit snapshot model,
-persists state to `GEMINI_NOTIFICATION_STATE`, and applies the same pre-reset,
-predicted-reset, confirmation-poll, grace-period, and weekly-exhaustion
-suppression rules. Both monitors run under independent supervision loops in
-`cli.py` and use a rotating log file (`RotatingFileHandler`); transient
-`TelegramApiError` send failures are logged and retried with a short cooldown
-without marking notifications as sent or terminating the sibling monitor.
-`GEMINI_NOTIFICATION_STATE` records `last_polled_at` on every successful poll.
-Transient CLI errors are logged as warnings without stopping the monitor loop;
-after repeated consecutive `GeminiUsageError` failures, a single deduplicated
-Telegram alert (`error_alert_notified_at`) is sent. If `agy` requires
-interactive authentication (including a timeout while waiting on the OAuth
-prompt), `GeminiRateLimitMonitor` logs a warning, sends one deduplicated
+and persists them with a per-poll `last_polled_at` timestamp and `email` under
+`accounts.<email>` in `GEMINI_NOTIFICATION_STATE`. It applies the same
+pre-reset, predicted-reset, confirmation-poll, grace-period, and
+weekly-exhaustion suppression rules; saved accounts keep their scheduled timers
+running from their stored reset timestamps without polling them. Both monitors
+run under independent supervision loops in `cli.py` and use a rotating log file
+(`RotatingFileHandler`); transient `TelegramApiError` send failures are logged
+and retried with a short cooldown without marking notifications as sent or
+terminating the sibling monitor. Transient CLI errors are logged as warnings
+without stopping the monitor loop; after repeated consecutive
+`GeminiUsageError` failures, a single deduplicated Telegram alert
+(`error_alert_notified_at`) is sent. If `agy` requires interactive
+authentication (including a timeout while waiting on the OAuth prompt),
+`MultiAccountGeminiRateLimitMonitor` logs a warning, sends one deduplicated
 Telegram notification (`auth_required_notified_at`), and pauses scheduled reset
 notifications from stale stored snapshots until a poll succeeds again. On
 recovery, the error/auth markers are cleared and the fresh usage windows are

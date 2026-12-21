@@ -11,7 +11,9 @@ from tg_notification.gemini_monitor import (
     CONSECUTIVE_ERRORS_KEY,
     ERROR_ALERT_NOTIFIED_KEY,
     GeminiRateLimitMonitor,
+    MultiAccountGeminiRateLimitMonitor,
 )
+from tg_notification.rate_limits import AccountRateLimitResult
 
 
 class StaticReader:
@@ -301,6 +303,173 @@ class GeminiRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
             persisted = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertIn(AUTH_REQUIRED_NOTIFIED_KEY, persisted)
             self.assertEqual(sink.calls, 2)
+
+
+class MultiAccountGeminiRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_isolates_accounts_in_json_and_messages_without_false_reset(
+        self,
+    ) -> None:
+        class SequenceAccountReader:
+            def __init__(
+                self, outcomes: list[tuple[AccountRateLimitResult, ...] | Exception]
+            ) -> None:
+                self._outcomes = iter(outcomes)
+
+            async def read_rate_limits(self) -> dict[str, object]:
+                raise AssertionError("read_active_rate_limits should be used")
+
+            async def read_active_rate_limits(
+                self,
+            ) -> tuple[AccountRateLimitResult, ...]:
+                outcome = next(self._outcomes)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
+
+        alpha_reset = 1_800_000_000
+        beta_reset = 1_800_010_000
+        weekly_reset = 1_800_500_000
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "gemini-state.json"
+            sink = RecordingSink()
+            reader = SequenceAccountReader(
+                [
+                    (
+                        AccountRateLimitResult(
+                            "alpha@example.com",
+                            _gemini_payload(
+                                five_hour_used=100.0,
+                                five_hour_resets_at=alpha_reset,
+                                weekly_used=30.0,
+                                weekly_resets_at=weekly_reset,
+                            ),
+                            "alpha@example.com",
+                        ),
+                    ),
+                    (
+                        AccountRateLimitResult(
+                            "beta@example.com",
+                            _gemini_payload(
+                                five_hour_used=20.0,
+                                five_hour_resets_at=beta_reset,
+                                weekly_used=10.0,
+                                weekly_resets_at=weekly_reset + 100_000,
+                            ),
+                            "beta@example.com",
+                        ),
+                    ),
+                ]
+            )
+            monitor = MultiAccountGeminiRateLimitMonitor(
+                reader=reader,
+                sink=sink,
+                state_path=state_path,
+            )
+
+            with self.assertLogs("tg_notification.gemini_monitor", level="INFO") as logs:
+                self.assertFalse(await monitor.check_once(report_limits=True))
+            self.assertTrue(
+                any("alpha@example.com" in line for line in logs.output)
+            )
+            # Switching from alpha (100%) to beta (20%) must NOT emit a reset alert.
+            self.assertFalse(await monitor.check_once())
+            self.assertEqual(sink.messages, [])
+
+            persisted = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                set(persisted["accounts"]),
+                {"alpha@example.com", "beta@example.com"},
+            )
+            self.assertEqual(
+                persisted["accounts"]["alpha@example.com"]["email"],
+                "alpha@example.com",
+            )
+            self.assertIn(
+                "last_polled_at", persisted["accounts"]["alpha@example.com"]
+            )
+            self.assertEqual(
+                persisted["accounts"]["beta@example.com"]["email"],
+                "beta@example.com",
+            )
+
+            # After restart, saved account alpha still sends its labeled pre-reset alert.
+            restarted_sink = RecordingSink()
+            restarted = MultiAccountGeminiRateLimitMonitor(
+                reader=SequenceAccountReader([]),
+                sink=restarted_sink,
+                state_path=state_path,
+            )
+            restarted._ensure_saved_account_monitors()
+            with patch(
+                "tg_notification.rate_limit_monitor.time.time",
+                return_value=alpha_reset - 600,
+            ):
+                self.assertTrue(await restarted._send_due_notifications())
+
+            self.assertEqual(len(restarted_sink.messages), 1)
+            self.assertTrue(
+                restarted_sink.messages[0].startswith(
+                    "Gemini-Nutzung – Konto alpha@example.com\n\n"
+                )
+            )
+            self.assertIn("in 10 Minuten", restarted_sink.messages[0])
+
+    async def test_multi_account_pauses_all_accounts_while_auth_required(
+        self,
+    ) -> None:
+        class SequenceAccountReader:
+            def __init__(
+                self, outcomes: list[tuple[AccountRateLimitResult, ...] | Exception]
+            ) -> None:
+                self._outcomes = iter(outcomes)
+
+            async def read_rate_limits(self) -> dict[str, object]:
+                raise AssertionError("read_active_rate_limits should be used")
+
+            async def read_active_rate_limits(
+                self,
+            ) -> tuple[AccountRateLimitResult, ...]:
+                outcome = next(self._outcomes)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
+
+        reset_at = 1_800_000_000
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "gemini-state.json"
+            sink = RecordingSink()
+            monitor = MultiAccountGeminiRateLimitMonitor(
+                reader=SequenceAccountReader(
+                    [
+                        (
+                            AccountRateLimitResult(
+                                "alpha@example.com",
+                                _gemini_payload(
+                                    five_hour_used=100.0,
+                                    five_hour_resets_at=reset_at,
+                                    weekly_used=30.0,
+                                    weekly_resets_at=reset_at + 500_000,
+                                ),
+                                "alpha@example.com",
+                            ),
+                        ),
+                        GeminiAuthRequiredError("re-auth needed"),
+                    ]
+                ),
+                sink=sink,
+                state_path=state_path,
+            )
+            await monitor.check_once()
+            with self.assertLogs("tg_notification.gemini_monitor", level="WARNING"):
+                self.assertTrue(await monitor.check_once())
+            self.assertEqual(len(sink.messages), 1)
+            with patch(
+                "tg_notification.rate_limit_monitor.time.time",
+                return_value=reset_at + 5,
+            ):
+                self.assertIsNone(monitor._next_notification_delay())
+                self.assertFalse(await monitor._send_due_notifications())
+            self.assertEqual(len(sink.messages), 1)
 
 
 if __name__ == "__main__":

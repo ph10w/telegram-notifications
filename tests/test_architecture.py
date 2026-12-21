@@ -68,7 +68,7 @@ NOTIFICATION_ALLOWED_DEPENDENCIES = {
         "rate_limits",
         "sinks",
     },
-    "gemini_usage": {"errors"},
+    "gemini_usage": {"errors", "rate_limits"},
     "json_state": set(),
     "rate_limit_monitor": {"rate_limit_policy", "rate_limit_state", "rate_limits", "sinks"},
     "rate_limit_policy": {"rate_limits"},
