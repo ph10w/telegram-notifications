@@ -65,7 +65,7 @@ class CodexAppServerClient:
             )
         except OSError as exc:
             raise CodexAppServerError(
-                f"Codex-App-Server konnte nicht gestartet werden: {exc}"
+                f"Could not start Codex app-server: {exc}"
             ) from exc
 
         try:
@@ -88,7 +88,7 @@ class CodexAppServerClient:
         result = await self._request("account/rateLimits/read", {})
         if not isinstance(result, dict):
             raise CodexAppServerError(
-                "Codex-App-Server lieferte keine gültigen Rate-Limit-Daten."
+                "Codex app-server did not return valid rate-limit data."
             )
         return result
 
@@ -132,7 +132,7 @@ class CodexAppServerClient:
         if sys.platform == "win32":
             if process.returncode is not None:
                 raise CodexAppServerError(
-                    "Der Codex-Launcher wurde beendet, aber seine Ausgabe blieb offen."
+                    "Codex launcher exited while its output stream remained open."
                 )
             # Keep the launcher alive until taskkill can find its descendants.
             try:
@@ -148,8 +148,7 @@ class CodexAppServerClient:
             except (OSError, subprocess.SubprocessError) as exc:
                 if process.returncode is None:
                     raise CodexAppServerError(
-                        "Der Windows-Prozessbaum des Codex-App-Servers konnte "
-                        "nicht beendet werden."
+                        "Could not terminate the Windows Codex app-server process tree."
                     ) from exc
         else:
             with suppress(ProcessLookupError):
@@ -169,7 +168,7 @@ class CodexAppServerClient:
             )
         except TimeoutError as exc:
             raise CodexAppServerError(
-                "Der Codex-App-Server wurde nicht rechtzeitig beendet."
+                "Codex app-server did not shut down in time."
             ) from exc
 
     async def _request(self, method: str, params: dict[str, object]) -> object:
@@ -182,30 +181,30 @@ class CodexAppServerClient:
                 continue
             error = message.get("error")
             if isinstance(error, dict):
-                description = error.get("message", "Unbekannter App-Server-Fehler")
+                description = error.get("message", "Unknown app-server error")
                 raise CodexAppServerError(str(description))
             return message.get("result")
 
     async def _send(self, message: dict[str, object]) -> None:
         process = self._process
         if process is None or process.stdin is None:
-            raise CodexAppServerError("Codex-App-Server ist nicht gestartet.")
+            raise CodexAppServerError("Codex app-server is not started.")
         process.stdin.write((json.dumps(message, separators=(",", ":")) + "\n").encode())
         await process.stdin.drain()
 
     async def _read_message(self) -> dict[str, Any]:
         process = self._process
         if process is None or process.stdout is None:
-            raise CodexAppServerError("Codex-App-Server ist nicht gestartet.")
+            raise CodexAppServerError("Codex app-server is not started.")
         while True:
             line = await process.stdout.readline()
             if not line:
-                raise CodexAppServerError("Codex-App-Server wurde beendet.")
+                raise CodexAppServerError("Codex app-server exited unexpectedly.")
             try:
                 message = json.loads(line)
             except json.JSONDecodeError as exc:
                 raise CodexAppServerError(
-                    "Codex-App-Server lieferte ungültiges JSON."
+                    "Codex app-server returned invalid JSON."
                 ) from exc
             if isinstance(message, dict):
                 return message
@@ -286,7 +285,7 @@ class CodexAccountRateLimitReader:
             return (AccountRateLimitResult(profile.account_id, payload, account_email),)
         except CodexAppServerError as exc:
             LOGGER.warning(
-                "Codex-Nutzungsabfrage für Konto %s fehlgeschlagen: %s",
+                "Codex usage query for account %s failed: %s",
                 profile.account_id,
                 exc,
             )

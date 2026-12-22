@@ -95,12 +95,12 @@ class GeminiRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await monitor._send_due_scheduled_notifications())
 
             self.assertEqual(len(sink.messages), 3)
-            self.assertTrue(sink.messages[0].startswith("Gemini-Nutzung\n\n"))
-            self.assertIn("5-Stunden-Nutzungsfenster von Gemini Models", sink.messages[0])
-            self.assertIn("in 5 Minuten", sink.messages[0])
-            self.assertIn("5-Stunden-Nutzungsfenster von Gemini Models wird jetzt", sink.messages[1])
-            self.assertIn("Wochen-Nutzungsfenster von Gemini Models", sink.messages[2])
-            self.assertIn("in 10 Minuten", sink.messages[2])
+            self.assertTrue(sink.messages[0].startswith("Gemini Usage\n\n"))
+            self.assertIn("5-hour usage window for Gemini Models", sink.messages[0])
+            self.assertIn("in 5 minutes", sink.messages[0])
+            self.assertIn("5-hour usage window for Gemini Models is now resetting", sink.messages[1])
+            self.assertIn("weekly usage window for Gemini Models", sink.messages[2])
+            self.assertIn("in 10 minutes", sink.messages[2])
 
     async def test_suppresses_five_hour_notification_while_weekly_is_exhausted(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -149,7 +149,7 @@ class GeminiRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
             state_path = Path(directory) / "gemini-state.json"
             sink = RecordingSink()
             auth_error = GeminiAuthRequiredError(
-                "Antigravity-CLI (agy) erfordert eine erneute Anmeldung (OAuth)."
+                "Antigravity CLI (agy) requires signing in again (OAuth)."
             )
             monitor = GeminiRateLimitMonitor(
                 reader=AuthRequiredReader(
@@ -174,8 +174,8 @@ class GeminiRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(await monitor.check_once())
 
             self.assertEqual(len(sink.messages), 1)
-            self.assertIn("Anmeldung bei der Antigravity-CLI", sink.messages[0])
-            self.assertTrue(any("Anmeldung" in line for line in logs.output))
+            self.assertIn("Antigravity CLI (agy)", sink.messages[0])
+            self.assertTrue(any("Gemini usage query failed" in line for line in logs.output))
 
             # Marker survives restart and suppresses duplicates.
             restarted_sink = RecordingSink()
@@ -192,10 +192,10 @@ class GeminiRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
             with self.assertLogs("tg_notification.gemini_monitor", level="INFO") as recovery_logs:
                 await monitor.check_once()
             self.assertTrue(
-                any("wiederhergestellt" in line for line in recovery_logs.output)
+                any("recovered successfully" in line for line in recovery_logs.output)
             )
             self.assertTrue(
-                any("Gemini-Nutzungsstand beim Start" in line for line in recovery_logs.output)
+                any("Initial Gemini usage status" in line for line in recovery_logs.output)
             )
             persisted = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertNotIn(AUTH_REQUIRED_NOTIFIED_KEY, persisted)
@@ -269,7 +269,7 @@ class GeminiRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(await monitor.check_once())
 
             self.assertEqual(len(sink.messages), 1)
-            self.assertIn("2× in Folge fehlgeschlagen", sink.messages[0])
+            self.assertIn("failed 2 consecutive times", sink.messages[0])
             self.assertIn("HTTP 500", sink.messages[0])
 
             persisted_during = json.loads(state_path.read_text(encoding="utf-8"))
@@ -409,10 +409,10 @@ class MultiAccountGeminiRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(restarted_sink.messages), 1)
             self.assertTrue(
                 restarted_sink.messages[0].startswith(
-                    "Gemini-Nutzung – Konto alpha@example.com\n\n"
+                    "Gemini Usage – Account alpha@example.com\n\n"
                 )
             )
-            self.assertIn("in 10 Minuten", restarted_sink.messages[0])
+            self.assertIn("in 10 minutes", restarted_sink.messages[0])
 
     async def test_multi_account_pauses_all_accounts_while_auth_required(
         self,

@@ -5,7 +5,7 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from scripts.migrate_forwarder_document_ids import migrate
+from scripts.migrations.migrate_forwarder_document_ids import migrate
 from tg_forwarder.core import ResetPlan, ResetPolicy
 from tg_forwarder.state import StateStore
 

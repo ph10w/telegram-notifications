@@ -4,7 +4,20 @@ import unittest
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from tg_notification.cli import _configure_logging, _supervise_monitor
+from unittest.mock import AsyncMock, patch
+
+from tg_notification.cli import (
+    _build_x_reader,
+    _configure_logging,
+    _run_x_announcement_ai_reset_once,
+    _supervise_monitor,
+)
+from tg_notification.config import NotificationConfig
+from tg_notification.x_posts import (
+    RssXTimelineReader,
+    SyndicationXTimelineReader,
+    XApiV2TimelineReader,
+)
 
 
 class NotificationCliTests(unittest.TestCase):
@@ -48,7 +61,68 @@ class NotificationSupervisionTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(attempts, 2)
-        self.assertTrue(any("Gemini-Monitor" in line for line in logs.output))
+        self.assertTrue(any("Gemini monitor" in line for line in logs.output))
+
+    async def test_run_x_announcement_ai_reset_once_executes_single_check(
+        self,
+    ) -> None:
+        config = NotificationConfig(
+            bot_token="token",
+            target_chat=-100123,
+            codex_app_server_command=("codex", "app-server"),
+            codex_rate_limit_id="codex",
+            codex_poll_seconds=900.0,
+            state_path=Path("data/codex.json"),
+            log_path=Path("data/logs/test.log"),
+            log_level="INFO",
+        )
+        check_mock = AsyncMock(return_value=False)
+        with patch("tg_notification.cli.XAnnouncementAiResetMonitor") as monitor_cls, patch(
+            "tg_notification.cli.MultiAccountCodexRateLimitMonitor"
+        ) as codex_cls, patch(
+            "tg_notification.cli.MultiAccountGeminiRateLimitMonitor"
+        ) as gemini_cls:
+            monitor_cls.return_value.check_once = check_mock
+            await _run_x_announcement_ai_reset_once(config)
+
+        check_mock.assert_awaited_once()
+        codex_cls.assert_not_called()
+        gemini_cls.assert_not_called()
+
+    async def test_build_x_reader_precedence(self) -> None:
+        base = dict(
+            bot_token="token",
+            target_chat=-100123,
+            codex_app_server_command=("codex", "app-server"),
+            codex_rate_limit_id="codex",
+            codex_poll_seconds=900.0,
+            state_path=Path("data/codex.json"),
+            log_path=Path("data/logs/test.log"),
+            log_level="INFO",
+        )
+        self.assertIsInstance(
+            _build_x_reader(NotificationConfig(**base)),
+            SyndicationXTimelineReader,
+        )
+        self.assertIsInstance(
+            _build_x_reader(
+                NotificationConfig(
+                    **base,
+                    x_announcement_ai_reset_rss_url_template="https://rss.example.com/{handle}/rss",
+                )
+            ),
+            RssXTimelineReader,
+        )
+        self.assertIsInstance(
+            _build_x_reader(
+                NotificationConfig(
+                    **base,
+                    x_api_bearer_token="secret",
+                    x_announcement_ai_reset_rss_url_template="https://rss.example.com/{handle}/rss",
+                )
+            ),
+            XApiV2TimelineReader,
+        )
 
 
 if __name__ == "__main__":

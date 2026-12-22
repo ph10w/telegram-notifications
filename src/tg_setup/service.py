@@ -13,13 +13,13 @@ def _load_dialogs(dialogs: tuple[object, ...]) -> tuple[DialogInfo, ...]:
     result: list[DialogInfo] = []
     for dialog in dialogs:
         if dialog.is_group:
-            kind = "Gruppe"
+            kind = "Group"
         elif dialog.is_channel:
-            kind = "Kanal"
+            kind = "Channel"
         elif dialog.is_user:
-            kind = "Benutzer"
+            kind = "User"
         else:
-            kind = "Sonstiges"
+            kind = "Other"
         result.append(DialogInfo(dialog.id, kind, dialog.name))
     return tuple(result)
 
@@ -34,7 +34,7 @@ async def list_available_chats(config: AccountConfig) -> tuple[DialogInfo, ...]:
     )
     try:
         (name, user_id), dialogs = await client.list_account_dialogs(config.phone)
-        LOGGER.info("Angemeldet als %s (ID %s)", name, user_id)
+        LOGGER.info("Signed in as %s (ID %s)", name, user_id)
         return _load_dialogs(dialogs)
     except (RPCError, TelegramBotApiError) as exc:
         raise SetupError(str(exc)) from exc

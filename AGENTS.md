@@ -16,8 +16,9 @@ transport, forwarding, reset, or notification-monitor behavior.
   of each other's runtime code.
 - Keep Telegram media server-side. Do not download or upload voice media unless
   a task explicitly requires it.
-- Keep configuration validation in the respective `config.py`; document each
-  new environment variable in `.env.example` and `README.md`.
+- Keep configuration validation in the respective `config.py`; put private
+  values in `.env.example` (gitignored `.env`) and non-sensitive settings in
+  the module's `config/*.toml`, documenting each setting in `README.md`.
 - Keep processing state in `StateStore`. A remote deletion failure must not
   discard local state.
 - Treat `data/codex-accounts/*` as private Codex homes. Never log, expose, or
@@ -25,6 +26,8 @@ transport, forwarding, reset, or notification-monitor behavior.
   only when its `account_id` matches and its `last_refresh` is newer.
 - Do not commit `.env`, Telegram session files, SQLite databases, credentials,
   phone numbers, or message contents.
+- Write all project text in English, including code, comments, docstrings, CLI
+  output, logs, Telegram notifications, scripts, tests, and documentation.
 
 ## Validation
 

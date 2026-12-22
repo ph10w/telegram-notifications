@@ -35,10 +35,9 @@ DEFAULT_GEMINI_ACCOUNT_ID = "default"
 
 def _auth_required_message() -> str:
     return (
-        "Gemini-Nutzung\n\n"
-        "Die lokale Anmeldung bei der Antigravity-CLI (agy) fehlt oder ist "
-        "abgelaufen. Bitte melde dich einmal neu an, damit die "
-        "Gemini-Benachrichtigungen wieder funktionieren:\n\n"
+        "Gemini Usage\n\n"
+        "Local authentication for the Antigravity CLI (agy) is missing or "
+        "expired. Please sign in once so Gemini notifications can resume:\n\n"
         'PowerShell: agy --settings \'{"modelProvider":""}\' -p "/usage" '
         "--output-format json\n"
         'cmd.exe: agy --settings "{\\"modelProvider\\":\\"\\"}" -p "/usage" '
@@ -48,9 +47,9 @@ def _auth_required_message() -> str:
 
 def _persistent_error_message(error_count: int, detail: str) -> str:
     return (
-        "Gemini-Nutzung\n\n"
-        f"Die Gemini-Nutzungsabfrage über die Antigravity-CLI ist {error_count}× "
-        f"in Folge fehlgeschlagen.\nLetzter Fehler: {detail}"
+        "Gemini Usage\n\n"
+        f"Querying Gemini usage via the Antigravity CLI failed {error_count} "
+        f"consecutive times.\nLast error: {detail}"
     )
 
 
@@ -59,7 +58,7 @@ async def _safe_send_alert(sink: NotificationSink, text: str) -> bool:
         await sink.send_text(text)
     except TelegramApiError as exc:
         LOGGER.warning(
-            "Telegram-Benachrichtigung für Gemini fehlgeschlagen: %s", exc
+            "Telegram notification for Gemini failed: %s", exc
         )
         return False
     return True
@@ -169,7 +168,7 @@ class GeminiRateLimitMonitor(RateLimitMonitor):
             state_path=state_path,
             rate_limit_id=limit_id,
             service_name=group_name,
-            notification_title="Gemini-Nutzung",
+            notification_title="Gemini Usage",
             log_label="Gemini",
             window_minutes=window_minutes,
             poll_seconds=poll_seconds,
@@ -195,13 +194,13 @@ class GeminiRateLimitMonitor(RateLimitMonitor):
         try:
             notified = await super().check_once(report_limits=should_report)
         except GeminiAuthRequiredError as exc:
-            LOGGER.warning("Gemini-Nutzungsabfrage fehlgeschlagen: %s", exc)
+            LOGGER.warning("Gemini usage query failed: %s", exc)
             return await self._error_tracker.notify_auth_required_once()
         except GeminiUsageError as exc:
-            LOGGER.warning("Gemini-Nutzungsabfrage fehlgeschlagen: %s", exc)
+            LOGGER.warning("Gemini usage query failed: %s", exc)
             return await self._error_tracker.record_error_and_maybe_alert(str(exc))
         if had_auth_issue or had_error_issue:
-            LOGGER.info("Gemini-Nutzungsabfrage erfolgreich wiederhergestellt.")
+            LOGGER.info("Gemini usage query recovered successfully.")
             self._error_tracker.clear_error_state()
         return notified
 
@@ -268,7 +267,7 @@ class MultiAccountGeminiRateLimitMonitor:
 
     async def run(self) -> None:
         LOGGER.info(
-            "Mehrkonto-Gemini-Nutzungsmonitor gestartet; Abfrage alle %g Sekunden.",
+            "Multi-account Gemini usage monitor started; polling every %g seconds.",
             self._poll_seconds,
         )
         self._ensure_saved_account_monitors()
@@ -339,10 +338,10 @@ class MultiAccountGeminiRateLimitMonitor:
         try:
             results = await self._read_active_results()
         except GeminiAuthRequiredError as exc:
-            LOGGER.warning("Gemini-Nutzungsabfrage fehlgeschlagen: %s", exc)
+            LOGGER.warning("Gemini usage query failed: %s", exc)
             return await self._error_tracker.notify_auth_required_once()
         except GeminiUsageError as exc:
-            LOGGER.warning("Gemini-Nutzungsabfrage fehlgeschlagen: %s", exc)
+            LOGGER.warning("Gemini usage query failed: %s", exc)
             return await self._error_tracker.record_error_and_maybe_alert(str(exc))
 
         notified_now = False
@@ -354,21 +353,20 @@ class MultiAccountGeminiRateLimitMonitor:
                 )
                 if windows:
                     LOGGER.info(
-                        "Gemini-Nutzungsstand beim Start für Konto %s:\n%s",
+                        "Initial Gemini usage status for account %s:\n%s",
                         account_label,
                         "\n".join(format_window_status(window) for window in windows),
                     )
                 else:
                     LOGGER.warning(
-                        "Beim Start wurden für Konto %s keine lesbaren "
-                        "Gemini-Nutzungsfenster geliefert.",
+                        "No readable Gemini usage windows returned at startup for account %s.",
                         account_label,
                     )
             monitor = self._monitor_for(result.account_id, result.account_email)
             notified_now = await monitor.observe(result.payload) or notified_now
 
         if had_auth_issue or had_error_issue:
-            LOGGER.info("Gemini-Nutzungsabfrage erfolgreich wiederhergestellt.")
+            LOGGER.info("Gemini usage query recovered successfully.")
             self._error_tracker.clear_error_state()
         return notified_now
 

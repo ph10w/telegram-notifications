@@ -49,6 +49,8 @@ NOTIFICATION_ALLOWED_DEPENDENCIES = {
         "gemini_monitor",
         "gemini_usage",
         "sinks",
+        "x_announcement_ai_reset",
+        "x_posts",
     },
     "codex_accounts": {"errors", "json_state"},
     "codex_app_server": {"codex_accounts", "errors", "rate_limits"},
@@ -58,7 +60,7 @@ NOTIFICATION_ALLOWED_DEPENDENCIES = {
         "rate_limits",
         "sinks",
     },
-    "config": {"errors", "gemini_usage"},
+    "config": {"errors", "gemini_usage", "x_posts"},
     "errors": set(),
     "gemini_monitor": {
         "errors",
@@ -75,14 +77,17 @@ NOTIFICATION_ALLOWED_DEPENDENCIES = {
     "rate_limit_state": {"json_state", "rate_limits"},
     "rate_limits": set(),
     "sinks": set(),
+    "x_announcement_ai_reset": {"errors", "json_state", "sinks", "x_posts"},
+    "x_posts": {"errors"},
 }
 
 SETUP_ALLOWED_DEPENDENCIES = {
     "__init__": set(),
     "__main__": {"cli"},
     "bot_setup": {"errors"},
-    "cli": {"bot_setup", "config", "errors", "service"},
+    "cli": {"bot_setup", "config", "config_init", "errors", "service"},
     "config": set(),
+    "config_init": {"errors"},
     "errors": set(),
     "models": set(),
     "service": {"config", "errors", "models"},

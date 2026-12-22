@@ -12,11 +12,22 @@ from tg_api.errors import TelegramApiError
 from .codex_accounts import CodexAccountProfileStore
 from .codex_app_server import CodexAccountRateLimitReader
 from .codex_monitor import MultiAccountCodexRateLimitMonitor
-from .config import NotificationConfig, NotificationConfigError
-from .errors import CodexAppServerError, GeminiUsageError
+from .config import (
+    NotificationConfig,
+    NotificationConfigError,
+    X_ANNOUNCEMENT_AI_RESET_CONFIG_TOML,
+)
+from .errors import CodexAppServerError, GeminiUsageError, XFeedError
 from .gemini_monitor import MultiAccountGeminiRateLimitMonitor
 from .gemini_usage import GeminiUsageRateLimitReader
 from .sinks import TelegramNotificationSink
+from .x_posts import (
+    RssXTimelineReader,
+    SyndicationXTimelineReader,
+    XApiV2TimelineReader,
+    XTimelineReader,
+)
+from .x_announcement_ai_reset import XAnnouncementAiResetMonitor
 
 LOGGER = logging.getLogger(__name__)
 LOG_MAX_BYTES = 2_000_000
@@ -27,25 +38,26 @@ MONITOR_RESTART_DELAY_SECONDS = 60.0
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tg-notification",
-        description="Allgemeine Telegram-Benachrichtigungen ausführen.",
+        description="Run general Telegram notifications and monitors.",
     )
     parser.add_argument(
         "command",
         nargs="?",
         default="run",
         help=(
-            "Codex- und Gemini-Nutzungsmonitor starten (Standard), eine "
-            "Testmeldung senden oder mit send eine eigene Textmeldung senden."
+            "Start local Codex and Gemini usage monitors (default), "
+            "run a single X reset check with x-announcement-ai-reset, "
+            "send a test notification with send-test, or send a custom text message with send."
         ),
     )
-    parser.add_argument("message", nargs="*", help="Text für den send-Befehl.")
+    parser.add_argument("message", nargs="*", help="Message text for the send command.")
     return parser
 
 
 def _configure_logging(level: str, log_path: Path) -> None:
     numeric_level = getattr(logging, level, None)
     if not isinstance(numeric_level, int):
-        raise NotificationConfigError(f"Unbekanntes LOG_LEVEL: {level}")
+        raise NotificationConfigError(f"Unknown LOG_LEVEL: {level}")
     try:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         handler = RotatingFileHandler(
@@ -56,7 +68,7 @@ def _configure_logging(level: str, log_path: Path) -> None:
         )
     except OSError as exc:
         raise NotificationConfigError(
-            f"Benachrichtigungslog kann nicht geöffnet werden: {log_path}"
+            f"Could not open notification log: {log_path}"
         ) from exc
     logging.basicConfig(
         level=numeric_level,
@@ -65,11 +77,14 @@ def _configure_logging(level: str, log_path: Path) -> None:
     )
 
 
-async def _send_text(config: NotificationConfig, text: str) -> None:
-    sink = TelegramNotificationSink(
+def _build_sink(config: NotificationConfig) -> TelegramNotificationSink:
+    return TelegramNotificationSink(
         TelegramBotGateway(config.bot_token, config.target_chat)
     )
-    await sink.send_text(text)
+
+
+async def _send_text(config: NotificationConfig, text: str) -> None:
+    await _build_sink(config).send_text(text)
 
 
 async def _supervise_monitor(
@@ -86,17 +101,41 @@ async def _supervise_monitor(
             raise
         except Exception:
             LOGGER.exception(
-                "Unerwarteter Fehler im %s-Monitor; Neustart in %g Sekunden.",
+                "Unexpected error in %s monitor; restarting in %g seconds.",
                 name,
                 restart_delay_seconds,
             )
             await asyncio.sleep(restart_delay_seconds)
 
 
-async def _run_monitors(config: NotificationConfig) -> None:
-    sink = TelegramNotificationSink(
-        TelegramBotGateway(config.bot_token, config.target_chat)
+def _build_x_reader(config: NotificationConfig) -> XTimelineReader:
+    if config.x_api_bearer_token:
+        return XApiV2TimelineReader(config.x_api_bearer_token)
+    if config.x_announcement_ai_reset_rss_url_template:
+        return RssXTimelineReader(config.x_announcement_ai_reset_rss_url_template)
+    return SyndicationXTimelineReader()
+
+
+def _build_x_announcement_ai_reset_monitor(
+    config: NotificationConfig,
+    sink: TelegramNotificationSink | None = None,
+) -> XAnnouncementAiResetMonitor:
+    notification_sink = sink or _build_sink(config)
+    return XAnnouncementAiResetMonitor(
+        _build_x_reader(config),
+        notification_sink,
+        state_path=config.x_announcement_ai_reset_state_path,
+        handles=config.x_announcement_ai_reset_accounts,
     )
+
+
+async def _run_x_announcement_ai_reset_once(config: NotificationConfig) -> None:
+    monitor = _build_x_announcement_ai_reset_monitor(config)
+    await monitor.check_once()
+
+
+async def _run_monitors(config: NotificationConfig) -> None:
+    sink = _build_sink(config)
     profile_store = CodexAccountProfileStore(
         CodexAccountProfileStore.source_home_from_environment(),
         config.state_path.parent / "codex-accounts",
@@ -128,33 +167,41 @@ async def _run_monitors(config: NotificationConfig) -> None:
 def main() -> None:
     args = _parser().parse_args()
     try:
-        config = NotificationConfig.from_env()
+        config = (
+            NotificationConfig.from_env(
+                config_file=X_ANNOUNCEMENT_AI_RESET_CONFIG_TOML
+            )
+            if args.command == "x-announcement-ai-reset"
+            else NotificationConfig.from_env()
+        )
         _configure_logging(config.log_level, config.log_path)
         if args.command == "send-test":
             asyncio.run(
                 _send_text(
                     config,
-                    "Telegram-Benachrichtigungen sind korrekt konfiguriert.",
+                    "Telegram notifications are configured correctly.",
                 )
             )
         elif args.command == "send":
             if not args.message:
                 raise NotificationConfigError(
-                    "Der Befehl send benötigt mindestens ein Textargument."
+                    "The send command requires at least one text argument."
                 )
             asyncio.run(_send_text(config, " ".join(args.message)))
         elif args.command == "run":
             asyncio.run(_run_monitors(config))
+        elif args.command == "x-announcement-ai-reset":
+            asyncio.run(_run_x_announcement_ai_reset_once(config))
         else:
-            raise NotificationConfigError(f"Unbekannter Befehl: {args.command}")
+            raise NotificationConfigError(f"Unknown command: {args.command}")
     except (NotificationConfigError, ValueError) as exc:
-        print(f"Konfigurationsfehler: {exc}", file=sys.stderr)
+        print(f"Configuration error: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc
-    except (CodexAppServerError, GeminiUsageError, TelegramApiError) as exc:
-        print(f"Benachrichtigungsfehler: {exc}", file=sys.stderr)
+    except (CodexAppServerError, GeminiUsageError, XFeedError, TelegramApiError) as exc:
+        print(f"Notification error: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     except KeyboardInterrupt:
-        print("Benachrichtigungsmonitor beendet.")
+        print("Notification monitor stopped.")
 
 
 if __name__ == "__main__":

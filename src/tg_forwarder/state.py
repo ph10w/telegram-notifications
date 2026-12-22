@@ -67,7 +67,7 @@ class StateStore:
             self._connection.close()
             raise ValueError(
                 "Forwarder-Datenbank mit "
-                "scripts/migrate_forwarder_document_ids.py migrieren."
+                "scripts/migrations/migrate_forwarder_document_ids.py migrieren."
             )
         if "target_chat_id" not in columns:
             self._connection.execute(
@@ -344,7 +344,7 @@ class StateStore:
             )
         block = self.voice_block(int(result.lastrowid))
         if block is None:
-            raise RuntimeError("Der angelegte Voice-Block konnte nicht geladen werden.")
+            raise RuntimeError("Could not load the created voice block.")
         return block
 
     def close_active_voice_block(self, source_id: int, message_id: int) -> None:

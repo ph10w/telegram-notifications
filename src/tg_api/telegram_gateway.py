@@ -146,7 +146,7 @@ class TelegramGateway:
     async def start(self) -> None:
         """Start the configured account for reset operations."""
         if self._phone is None:
-            raise RuntimeError("Telefonnummer für den Telegram-Gateway fehlt.")
+            raise RuntimeError("Phone number for the Telegram gateway is missing.")
         await self.start_account(self._phone)
         await self.refresh_dialogs()
 
@@ -187,7 +187,7 @@ class TelegramGateway:
         for reference in source_references:
             entity, source_id = await self.resolve_entity_id(reference)
             if source_id == target.id:
-                raise ValueError("Quell- und Zielchat dürfen nicht identisch sein.")
+                raise ValueError("Source and target chat must not be identical.")
             sources.append(
                 ResolvedChat(
                     id=source_id,
@@ -267,7 +267,7 @@ class TelegramGateway:
             return "supergroup" if entity.megagroup else "channel"
         if isinstance(entity, Chat):
             return "group"
-        raise ValueError("Als Telegram-Quelle sind nur Gruppen und Kanäle erlaubt.")
+        raise ValueError("Only groups and channels are supported as Telegram sources.")
 
     @staticmethod
     def make_text_link_entity(offset: int, length: int, url: str) -> Any:
@@ -331,7 +331,7 @@ class TelegramGateway:
     ) -> SimpleNamespace:
         del source_id, source_message_id
         if self._user_id is None or self._bot_entity is None:
-            raise RuntimeError("Bot-Relay wurde nicht gestartet.")
+            raise RuntimeError("Bot relay has not been started.")
 
         marker = f"telegram-voice-forwarder:{secrets.token_urlsafe(18)}"
         relay_message: Any = None
@@ -358,7 +358,7 @@ class TelegramGateway:
                         self._user_id, incoming_message_id
                     )
                 except TelegramBotApiError:
-                    LOGGER.warning("Bot-Relay-Nachricht konnte nicht gelöscht werden")
+                    LOGGER.warning("Could not delete bot relay message")
             elif relay_message is not None:
                 try:
                     await self.delete_account_messages(
@@ -366,7 +366,7 @@ class TelegramGateway:
                     )
                 except Exception:
                     LOGGER.warning(
-                        "Nicht zugestellte Bot-Relay-Nachricht konnte nicht gelöscht werden",
+                        "Could not delete undelivered bot relay message",
                         exc_info=True,
                     )
 
@@ -378,7 +378,7 @@ class TelegramGateway:
 
     async def _wait_for_relay(self, marker: str) -> int:
         if self._user_id is None:
-            raise RuntimeError("Bot-Relay wurde nicht gestartet.")
+            raise RuntimeError("Bot relay has not been started.")
         deadline = time.monotonic() + RELAY_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
             updates = await self._require_bot_gateway().poll_message_updates(
@@ -397,11 +397,11 @@ class TelegramGateway:
                     and message.get("caption") == marker
                 ):
                     return self._message_id(message)
-        raise TelegramBotApiError("Bot-Relay-Nachricht wurde nicht rechtzeitig empfangen.")
+        raise TelegramBotApiError("Bot relay message was not received in time.")
 
     def _require_bot_gateway(self) -> TelegramBotGateway:
         if self._bot_gateway is None:
-            raise RuntimeError("Dieser Telegram-Gateway hat keinen Bot konfiguriert.")
+            raise RuntimeError("This Telegram gateway has no bot configured.")
         return self._bot_gateway
 
     @staticmethod

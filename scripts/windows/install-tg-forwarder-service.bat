@@ -4,7 +4,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 set "SERVICE_NAME=TelegramVoiceForwarder"
 set "DISPLAY_NAME=Telegram Voice Forwarder"
 set "SCRIPT_DIR=%~dp0"
-for %%I in ("%SCRIPT_DIR%..") do set "PROJECT_DIR=%%~fI"
+for %%I in ("%SCRIPT_DIR%..\..") do set "PROJECT_DIR=%%~fI"
 set "PYTHON_EXE=%PROJECT_DIR%\.venv\Scripts\python.exe"
 set "ENV_FILE=%PROJECT_DIR%\.env"
 set "LOG_DIR=%PROJECT_DIR%\data\logs"
@@ -58,9 +58,16 @@ if not exist "%ENV_FILE%" (
     exit /b 1
 )
 
-set "SESSION_BASE=data\telegram-monitor"
-for /f "usebackq tokens=1,* delims==" %%A in (`findstr.exe /b /c:"TELEGRAM_SESSION=" "%ENV_FILE%"`) do set "SESSION_BASE=%%B"
-for %%I in ("%SESSION_BASE%") do set "SESSION_FILE=%%~fI.session"
+set "SESSION_FILE="
+for /f "usebackq delims=" %%I in (`"%PYTHON_EXE%" -c "from pathlib import Path; from tg_forwarder.config import BaseConfig; s = BaseConfig.from_env().session_path; print((s if s.suffix == '.session' else Path(f'{s}.session')).resolve())"`) do set "SESSION_FILE=%%I"
+if errorlevel 1 (
+    echo ERROR: Could not resolve session_path from .env and config\voice-forwarder.toml.
+    exit /b 1
+)
+if not defined SESSION_FILE (
+    echo ERROR: Could not resolve session_path from .env and config\voice-forwarder.toml.
+    exit /b 1
+)
 
 if not exist "%SESSION_FILE%" (
     echo ERROR: The authorized Telegram session was not found:

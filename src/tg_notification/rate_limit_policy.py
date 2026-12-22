@@ -37,10 +37,10 @@ def reset_detected(
 
 def window_description(snapshot: RateLimitSnapshot, *, fallback_label: str) -> str:
     if snapshot.window_duration_minutes == FIVE_HOUR_WINDOW_MINUTES:
-        return "5-Stunden-Nutzungsfenster"
+        return "5-hour usage window"
     if snapshot.window_duration_minutes == WEEKLY_WINDOW_MINUTES:
-        return "Wochen-Nutzungsfenster"
-    return f"{fallback_label}-Nutzungsfenster"
+        return "weekly usage window"
+    return f"{fallback_label} usage window"
 
 
 def reset_message(
@@ -52,20 +52,20 @@ def reset_message(
 ) -> str:
     available_percent = max(0.0, 100.0 - snapshot.used_percent)
     message = (
-        f"Das {window_description(snapshot, fallback_label=fallback_label)} "
-        f"von {service_name} wurde zurückgesetzt.\n"
-        f"Aktuelle Nutzung: {snapshot.used_percent:g} % "
-        f"({available_percent:g} % verfügbar)."
+        f"The {window_description(snapshot, fallback_label=fallback_label)} "
+        f"for {service_name} has been reset.\n"
+        f"Current usage: {snapshot.used_percent:g}% "
+        f"({available_percent:g}% available)."
     )
     if snapshot.resets_at is not None:
         try:
             next_reset = datetime.fromtimestamp(snapshot.resets_at).astimezone()
         except (OSError, OverflowError, ValueError):
             logger.warning(
-                "Ungültiger %s-Resetzeitpunkt: %s", fallback_label, snapshot.resets_at
+                "Invalid %s reset timestamp: %s", fallback_label, snapshot.resets_at
             )
         else:
-            message += f"\nNächster Reset: {next_reset:%Y-%m-%d %H:%M:%S %Z}"
+            message += f"\nNext reset: {next_reset:%Y-%m-%d %H:%M:%S %Z}"
     return message
 
 
@@ -80,12 +80,11 @@ def pre_reset_message(
         minutes = max(1, math.ceil((snapshot.resets_at - now) / 60))
     else:
         minutes = pre_reset_seconds(snapshot) // 60
-    unit = "Minute" if minutes == 1 else "Minuten"
+    unit = "minute" if minutes == 1 else "minutes"
     return (
-        f"Das {window_description(snapshot, fallback_label=fallback_label)} "
-        f"von {service_name} wird voraussichtlich "
-        f"in {minutes} {unit} zurückgesetzt.\n"
-        f"Aktuelle Nutzung: {snapshot.used_percent:g} %."
+        f"The {window_description(snapshot, fallback_label=fallback_label)} "
+        f"for {service_name} is expected to reset in {minutes} {unit}.\n"
+        f"Current usage: {snapshot.used_percent:g}%."
     )
 
 
@@ -96,10 +95,9 @@ def scheduled_reset_message(
     fallback_label: str,
 ) -> str:
     return (
-        f"Das {window_description(snapshot, fallback_label=fallback_label)} "
-        f"von {service_name} wird jetzt gemäß dem "
-        "zuletzt gelesenen Resetzeitpunkt zurückgesetzt. Der nächste Poll "
-        "bestätigt den aktuellen Nutzungsstand."
+        f"The {window_description(snapshot, fallback_label=fallback_label)} "
+        f"for {service_name} is now resetting according to the "
+        "last recorded reset timestamp. The next poll will confirm the current usage."
     )
 
 
@@ -135,12 +133,12 @@ def pre_reset_seconds(snapshot: RateLimitSnapshot) -> int:
 
 def window_name(window: RateLimitWindow) -> str:
     if window.window_duration_minutes == FIVE_HOUR_WINDOW_MINUTES:
-        return "5-Stunden-Fenster"
+        return "5-hour window"
     if window.window_duration_minutes == WEEKLY_WINDOW_MINUTES:
-        return "Wochenfenster"
+        return "Weekly window"
     if window.name == "primary":
-        return "Primäres Nutzungsfenster"
-    return "Sekundäres Nutzungsfenster"
+        return "Primary usage window"
+    return "Secondary usage window"
 
 
 def window_state_key(window_minutes: int) -> str:
@@ -154,8 +152,8 @@ def window_state_key(window_minutes: int) -> str:
 def format_window_status(window: RateLimitWindow) -> str:
     available_percent = max(0.0, 100.0 - window.used_percent)
     status = (
-        f"{window_name(window)}: {window.used_percent:g} % genutzt, "
-        f"{available_percent:g} % verfügbar"
+        f"{window_name(window)}: {window.used_percent:g}% used, "
+        f"{available_percent:g}% available"
     )
     if window.resets_at is None:
         return status

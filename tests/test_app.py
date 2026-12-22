@@ -145,7 +145,7 @@ class VoiceForwarderTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(kwargs["voice_note"])
         self.client.send_message.assert_awaited_once_with(
             self.forwarder.target,
-            "👤 Autor: Alice Example (@alice)\n🎙️ 1 Sprachnachricht",
+            "👤 Author: Alice Example (@alice)\n🎙️ 1 voice message",
             parse_mode=None,
         )
         self.client.edit_message.assert_not_awaited()
@@ -176,7 +176,7 @@ class VoiceForwarderTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
         await self.forwarder.process_message(-1001, voice)
-        voice.raw_text = "Später ergänzter Text"
+        voice.raw_text = "Text added later"
 
         await self.forwarder.process_message_edit(-1001, voice)
 
@@ -187,7 +187,7 @@ class VoiceForwarderTests(unittest.IsolatedAsyncioTestCase):
             (
                 self.forwarder.target,
                 901,
-                "Später ergänzter Text\n\n🕒 16.07.2026 14:50:32",
+                "Text added later\n\n🕒 16.07.2026 14:50:32",
             ),
         )
         self.assertEqual(args[3][-1].url, "https://t.me/c/1/11")
@@ -287,7 +287,7 @@ class VoiceForwarderTests(unittest.IsolatedAsyncioTestCase):
         self.client.edit_message.assert_not_awaited()
         self.assertEqual(self.client.send_file.await_count, 2)
         self.assertIn(
-            "👤 Autor: Alice\n🕒 01.08.2026 14:00:00",
+            "👤 Author: Alice\n🕒 01.08.2026 14:00:00",
             self.client.send_file.await_args.kwargs["caption"],
         )
         self.assertIsNone(self.state.active_voice_block(-1001))
@@ -309,7 +309,7 @@ class VoiceForwarderTests(unittest.IsolatedAsyncioTestCase):
             voice=object(),
             video_note=None,
             file=SimpleNamespace(duration=30.0),
-            raw_text="Weitergeleiteter Text",
+            raw_text="Forwarded text",
             entities=[],
             date=received_at,
             fwd_from=SimpleNamespace(
@@ -350,8 +350,8 @@ class VoiceForwarderTests(unittest.IsolatedAsyncioTestCase):
         caption = self.client.send_file.await_args.kwargs["caption"]
         self.assertEqual(
             caption,
-            "Weitergeleiteter Text\n\n"
-            "👤 Autor: Original Alice (@origin)\n"
+            "Forwarded text\n\n"
+            "👤 Author: Original Alice (@origin)\n"
             "🕒 16.07.2026 14:50:32",
         )
         self.assertEqual(
@@ -804,7 +804,7 @@ class VoiceForwarderTests(unittest.IsolatedAsyncioTestCase):
         caption, entities = linked_caption(message, "https://t.me/c/1/2")
 
         self.assertLessEqual(len(caption), 1024)
-        self.assertTrue(caption.endswith("🕒 Ursprungsnachricht"))
+        self.assertTrue(caption.endswith("🕒 Source message"))
         self.assertEqual(entities[-1].url, "https://t.me/c/1/2")
 
     def test_linked_caption_contains_original_date(self) -> None:
@@ -863,7 +863,7 @@ class VoiceForwarderTests(unittest.IsolatedAsyncioTestCase):
         self.client.edit_message.assert_awaited_once_with(
             forwarder.target,
             900,
-            "👤 Autor: Alice\n🎙️ 2 Sprachnachrichten",
+            "👤 Author: Alice\n🎙️ 2 voice messages",
             parse_mode=None,
         )
         block = self.state.active_voice_block(-1001)
@@ -1033,7 +1033,7 @@ class VoiceForwarderTests(unittest.IsolatedAsyncioTestCase):
             (
                 forwarder.target,
                 900,
-                "👤 Autor: Alice\n🎙️ 3 Sprachnachrichten",
+                "👤 Author: Alice\n🎙️ 3 voice messages",
             ),
         )
         self.assertEqual(

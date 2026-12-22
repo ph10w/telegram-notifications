@@ -184,9 +184,8 @@ def _run_windows_no_child_process(
     resolved = shutil.which(command[0]) or command[0]
     if resolved.lower().endswith((".cmd", ".bat")):
         LOGGER.warning(
-            "GEMINI_USAGE_COMMAND verweist auf ein Batch-Skript (%s); "
-            "Job-Object-Isolation wird übersprungen und ein Konsolenfenster kann "
-            "kurz aufblitzen.",
+            "GEMINI_USAGE_COMMAND points to a batch script (%s); "
+            "skipping job-object isolation so a console window may briefly flash.",
             resolved,
         )
         return None
@@ -303,7 +302,7 @@ def normalize_gemini_usage_payload(
     if not isinstance(raw_payload, dict):
         return {}
     if raw_payload.get("status") == "ERROR":
-        detail = raw_payload.get("error") or "Unbekannter Antigravity-CLI-Fehler"
+        detail = raw_payload.get("error") or "Unknown Antigravity CLI error"
         raise GeminiUsageError(str(detail))
 
     command = raw_payload.get("command")
@@ -380,12 +379,12 @@ def _usage_error_detail(
     if returncode != 0:
         if isinstance(payload, dict) and payload.get("error"):
             return str(payload["error"])
-        detail = stderr_text or stdout_text.strip() or f"Exit-Code {returncode}"
-        return f"Gemini-Nutzungsabfrage fehlgeschlagen: {detail}"
+        detail = stderr_text or stdout_text.strip() or f"exit code {returncode}"
+        return f"Gemini usage query failed: {detail}"
     if payload is None:
-        return "Antigravity-CLI lieferte kein gültiges JSON für /usage."
+        return "Antigravity CLI did not return valid JSON for /usage."
     if payload.get("status") == "ERROR":
-        return str(payload.get("error") or "Unbekannter Antigravity-CLI-Fehler")
+        return str(payload.get("error") or "Unknown Antigravity CLI error")
     return None
 
 
@@ -504,12 +503,11 @@ class GeminiUsageClient:
                 self._raise_for_timeout(exc.stdout_bytes, exc.stderr_bytes, exc)
             except TimeoutError as exc:
                 raise GeminiUsageError(
-                    "Zeitüberschreitung bei der Gemini-Nutzungsabfrage über die "
-                    "Antigravity-CLI."
+                    "Timed out querying Gemini usage via the Antigravity CLI."
                 ) from exc
             except OSError as exc:
                 raise GeminiUsageError(
-                    f"Antigravity-CLI konnte nicht gestartet werden: {exc}"
+                    f"Could not start Antigravity CLI: {exc}"
                 ) from exc
             if isolated_result is not None:
                 return isolated_result
@@ -524,8 +522,7 @@ class GeminiUsageClient:
         if _looks_like_auth_required(stdout_text, stderr_text):
             raise _auth_required_error() from cause
         raise GeminiUsageError(
-            "Zeitüberschreitung bei der Gemini-Nutzungsabfrage über die "
-            "Antigravity-CLI."
+            "Timed out querying Gemini usage via the Antigravity CLI."
         ) from cause
 
     async def _run_asyncio_subprocess(
@@ -544,7 +541,7 @@ class GeminiUsageClient:
             )
         except OSError as exc:
             raise GeminiUsageError(
-                f"Antigravity-CLI konnte nicht gestartet werden: {exc}"
+                f"Could not start Antigravity CLI: {exc}"
             ) from exc
 
         stdout_buffer = bytearray()

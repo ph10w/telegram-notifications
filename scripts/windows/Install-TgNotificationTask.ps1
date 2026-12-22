@@ -13,7 +13,7 @@ if (-not $PSBoundParameters.ContainsKey('StartNow')) {
 }
 
 $taskName = 'TelegramNotifications'
-$projectDirectory = Split-Path -Parent $PSScriptRoot
+$projectDirectory = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $pythonExecutable = Join-Path $projectDirectory '.venv\Scripts\pythonw.exe'
 $environmentFile = Join-Path $projectDirectory '.env'
 $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name

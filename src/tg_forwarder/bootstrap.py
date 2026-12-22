@@ -25,7 +25,7 @@ async def run_monitoring(config: ForwarderConfig) -> None:
     state = StateStore(config.state_db)
     try:
         name, user_id = await client.prepare_monitoring(config.phone)
-        LOGGER.info("Angemeldet als %s (ID %s)", name, user_id)
+        LOGGER.info("Signed in as %s (ID %s)", name, user_id)
         await VoiceForwarder(client, config, state, relay_via_bot=True).run()
     except (RPCError, TelegramBotApiError) as exc:
         raise TelegramServiceError(str(exc)) from exc

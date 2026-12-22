@@ -10,12 +10,16 @@
    python -m pip install -e .
    ```
 
-3. Copy `.env.example` to `.env` and enter the Telegram application
-   credentials:
+3. Copy `.env.example` to `.env`, generate the default `config/*.toml` files,
+   and enter the Telegram application credentials:
 
    ```powershell
    Copy-Item .env.example .env
+   tg-setup init-config
    ```
+
+   Existing `config/*.toml` files are preserved; pass `--force` to reset them
+   to defaults.
 
 4. Sign in and list the available Telegram dialog IDs:
 
@@ -25,8 +29,8 @@
 
    On the first run, Telegram asks for the phone number, login code, and, if
    enabled, the two-factor authentication password. The resulting session is
-   stored at `TELEGRAM_SESSION`. Treat the generated `.session` file like a
-   password.
+   stored at `[forwarder].session_path` (`config/voice-forwarder.toml`, or
+   `TELEGRAM_SESSION`). Treat the generated `.session` file like a password.
 
 5. Add the source and target IDs to `.env`:
 
@@ -64,8 +68,9 @@
 ## Restart behavior
 
 SQLite stores the forwarding state, so a restart continues after the last
-processed message. Only the first scan uses `INITIAL_SCAN_LIMIT`; set it to
-`0` to skip initial history.
+processed message. Only the first scan uses `[forwarder].initial_scan_limit`
+(`config/voice-forwarder.toml`, or `INITIAL_SCAN_LIMIT`); set it to `0` to skip
+initial history.
 
 Reset all known messages, or only a recent period, with:
 

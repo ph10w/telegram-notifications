@@ -53,7 +53,7 @@ class CodexRateLimitMonitor(RateLimitMonitor):
             state_path=state_path,
             rate_limit_id=rate_limit_id,
             service_name="Codex/Work",
-            notification_title="Codex-Nutzung",
+            notification_title="Codex Usage",
             log_label="Codex",
             window_minutes=window_minutes,
             poll_seconds=poll_seconds,
@@ -97,7 +97,7 @@ class MultiAccountCodexRateLimitMonitor:
 
     async def run(self) -> None:
         LOGGER.info(
-            "Mehrkonto-Codex-Nutzungsmonitor gestartet; Abfrage alle %g Sekunden.",
+            "Multi-account Codex usage monitor started; polling every %g seconds.",
             self._poll_seconds,
         )
         self._ensure_saved_account_monitors()
@@ -154,14 +154,13 @@ class MultiAccountCodexRateLimitMonitor:
                 )
                 if windows:
                     LOGGER.info(
-                        "Codex-Nutzungsstand beim Start für Konto %s:\n%s",
+                        "Initial Codex usage status for account %s:\n%s",
                         result.account_id,
                         "\n".join(format_window_status(window) for window in windows),
                     )
                 else:
                     LOGGER.warning(
-                        "Der App-Server lieferte für Konto %s keine lesbaren "
-                        "Codex-Nutzungsfenster.",
+                        "App-server did not return readable Codex usage windows for account %s.",
                         result.account_id,
                     )
             monitor = self._monitor_for(result.account_id, result.account_email)

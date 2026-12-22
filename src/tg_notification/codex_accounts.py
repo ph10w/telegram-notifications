@@ -71,7 +71,7 @@ class CodexAccountProfileStore:
         source_payload = _read_auth(self._source_auth_path)
         if source_payload is None:
             LOGGER.warning(
-                "Die aktuelle Codex-Authentifizierung konnte nicht gelesen werden: %s",
+                "Could not read the active Codex authentication file: %s",
                 self._source_auth_path,
             )
             return None
@@ -95,8 +95,8 @@ class CodexAccountProfileStore:
                 )
             except OSError as exc:
                 raise CodexAppServerError(
-                    "Die Codex-Authentifizierung konnte nicht im Konto-Profil "
-                    f"gespeichert werden: {exc}"
+                    "Could not save Codex authentication into account profile: "
+                    f"{exc}"
                 ) from exc
         self._ensure_file_credential_store(profile)
         return profile
@@ -113,7 +113,7 @@ class CodexAccountProfileStore:
             return ()
         except OSError as exc:
             raise CodexAppServerError(
-                f"Die Codex-Konto-Profile konnten nicht gelesen werden: {exc}"
+                f"Could not read Codex account profiles: {exc}"
             ) from exc
 
         profiles: list[CodexAccountProfile] = []
@@ -123,7 +123,7 @@ class CodexAccountProfileStore:
             payload = _read_auth(directory / AUTH_FILE_NAME)
             account_id = _account_id(payload)
             if account_id is None or directory.name != account_id:
-                LOGGER.warning("Ungültiges Codex-Konto-Profil wird übersprungen: %s", directory)
+                LOGGER.warning("Skipping invalid Codex account profile: %s", directory)
                 continue
             profile = CodexAccountProfile(account_id, directory)
             self._ensure_file_credential_store(profile)
@@ -146,7 +146,7 @@ class CodexAccountProfileStore:
             return
         except OSError as exc:
             raise CodexAppServerError(
-                f"Die Codex-Profilkonfiguration konnte nicht gelesen werden: {exc}"
+                f"Could not read Codex profile configuration: {exc}"
             ) from exc
         if current != required_setting:
             _write_private_file(config_path, required_setting)

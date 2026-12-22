@@ -3,14 +3,14 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "telegram-voice-forwarder"
+name = "telegram-notifications"
 version = "0.1.0"
-description = "Forward Telegram voice messages and send general Telegram notifications."
+description = "Telegram voice forwarder, Codex/Gemini rate-limit monitors, and X AI reset announcement notifications."
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-  "python-dotenv>=1.0,<2",
-  "Telethon>=1.44,<2",
+    "python-dotenv>=1.0,<2",
+    "Telethon>=1.44,<2",
 ]
 
 [project.scripts]
@@ -20,7 +20,4 @@ tg-setup = "tg_setup.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-
-[tool.pytest.ini_options]
-pythonpath = ["src"]
-testpaths = ["tests"]
+include = ["tg_*"]

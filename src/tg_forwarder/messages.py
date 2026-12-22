@@ -8,7 +8,7 @@ from tg_api.telegram_gateway import RPCError, TelegramGateway
 
 LOGGER = logging.getLogger(__name__)
 CAPTION_LIMIT = 1024
-SOURCE_LINK_LABEL = "Ursprungsnachricht"
+SOURCE_LINK_LABEL = "Source message"
 
 
 def is_voice_message(message: Any, *, include_video_notes: bool = False) -> bool:
@@ -76,9 +76,9 @@ async def message_author_details(message: Any) -> tuple[str, str, frozenset[str]
         try:
             sender = await get_sender()
         except RPCError:
-            LOGGER.warning("Autor von Nachricht %s konnte nicht geladen werden", message.id)
+            LOGGER.warning("Could not load author of message %s", message.id)
     if sender is None:
-        return "unknown", "Unbekannter Autor", frozenset({"unknown"})
+        return "unknown", "Unknown author", frozenset({"unknown"})
 
     return _entity_author_details(
         sender,
@@ -106,7 +106,7 @@ def _entity_author_details(
     elif username:
         label = f"@{username}"
     else:
-        label = name or "Unbekannter Autor"
+        label = name or "Unknown author"
 
     if entity_id is not None:
         key = f"sender:{entity_id}"
@@ -156,7 +156,7 @@ async def forwarded_author_details(message: Any) -> tuple[str, str, frozenset[st
                     entity = await getter()
                 except (RPCError, ValueError):
                     LOGGER.warning(
-                        "Originalautor von Nachricht %s konnte nicht geladen werden",
+                        "Could not load original author of message %s",
                         message.id,
                     )
     if entity is not None:
@@ -178,10 +178,10 @@ async def forwarded_author_details(message: Any) -> tuple[str, str, frozenset[st
     if from_id is not None:
         try:
             key = f"sender:{TelegramGateway.peer_id(from_id)}"
-            return key, "Unbekannter Originalautor", frozenset({key})
+            return key, "Unknown original author", frozenset({key})
         except (TypeError, ValueError):
             pass
-    return "forward:unknown", "Unbekannter Originalautor", frozenset({"forward:unknown"})
+    return "forward:unknown", "Unknown original author", frozenset({"forward:unknown"})
 
 
 def forwarded_origin(message: Any) -> tuple[int, int] | None:
@@ -203,8 +203,8 @@ def forwarded_origin(message: Any) -> tuple[int, int] | None:
 
 
 def collection_header(author: str, count: int) -> str:
-    noun = "Sprachnachricht" if count == 1 else "Sprachnachrichten"
-    return f"👤 Autor: {author}\n🎙️ {count} {noun}"
+    noun = "voice message" if count == 1 else "voice messages"
+    return f"👤 Author: {author}\n🎙️ {count} {noun}"
 
 
 def linked_caption(
@@ -217,7 +217,7 @@ def linked_caption(
     original = getattr(message, "raw_text", None) or ""
     separator = "\n\n" if original else ""
     label = original_date or SOURCE_LINK_LABEL
-    author_text = f"👤 Autor: {author}\n" if author else ""
+    author_text = f"👤 Author: {author}\n" if author else ""
     link_text = f"🕒 {label}"
     suffix = separator + author_text + link_text
     caption = original + suffix

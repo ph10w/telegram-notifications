@@ -98,7 +98,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
             )
 
             self.assertEqual(len(sink.messages), 1)
-            self.assertIn("wurde zurückgesetzt", sink.messages[0])
+            self.assertIn("has been reset", sink.messages[0])
 
     async def test_saved_snapshot_suppresses_duplicate_after_restart(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -150,8 +150,8 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(await monitor._send_due_scheduled_notifications())
 
             self.assertEqual(len(sink.messages), 2)
-            self.assertIn("in 15 Minuten", sink.messages[0])
-            self.assertIn("wird jetzt", sink.messages[1])
+            self.assertIn("in 15 minutes", sink.messages[0])
+            self.assertIn("is now resetting", sink.messages[1])
 
     async def test_pre_reset_notification_reports_actual_remaining_minutes(
         self,
@@ -170,7 +170,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await monitor._send_due_scheduled_notifications())
 
             self.assertEqual(len(sink.messages), 1)
-            self.assertIn("in 7 Minuten", sink.messages[0])
+            self.assertIn("in 7 minutes", sink.messages[0])
 
         with tempfile.TemporaryDirectory() as directory:
             sink = RecordingSink()
@@ -185,7 +185,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await monitor._send_due_scheduled_notifications())
 
             self.assertEqual(len(sink.messages), 1)
-            self.assertIn("in 1 Minute ", sink.messages[0])
+            self.assertIn("in 1 minute.", sink.messages[0])
 
     async def test_does_not_send_a_reset_notification_more_than_one_hour_late(
         self,
@@ -249,7 +249,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(await monitor._send_due_scheduled_notifications())
 
             self.assertEqual(len(sink.messages), 1)
-            self.assertIn("Wochen-Nutzungsfenster", sink.messages[0])
+            self.assertIn("weekly usage window", sink.messages[0])
 
     async def test_weekly_reset_notification_expires_after_eighteen_hours(
         self,
@@ -318,10 +318,10 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await monitor._send_due_scheduled_notifications())
 
             self.assertEqual(len(sink.messages), 2)
-            self.assertIn("Wochen-Nutzungsfenster", sink.messages[0])
-            self.assertIn("in 20 Minuten", sink.messages[0])
-            self.assertIn("Wochen-Nutzungsfenster", sink.messages[1])
-            self.assertIn("wird jetzt", sink.messages[1])
+            self.assertIn("weekly usage window", sink.messages[0])
+            self.assertIn("in 20 minutes", sink.messages[0])
+            self.assertIn("weekly usage window", sink.messages[1])
+            self.assertIn("is now resetting", sink.messages[1])
 
     async def test_does_not_schedule_five_hour_reset_when_weekly_is_exhausted(
         self,
@@ -446,7 +446,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await monitor._send_due_scheduled_notifications())
 
             self.assertEqual(len(sink.messages), 1)
-            self.assertIn("Wochen-Nutzungsfenster", sink.messages[0])
+            self.assertIn("weekly usage window", sink.messages[0])
 
     async def test_stores_both_windows_in_one_state_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -509,8 +509,8 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await monitor.check_once())
 
             self.assertEqual(len(sink.messages), 2)
-            self.assertIn("Konto alpha@example.com", sink.messages[0])
-            self.assertIn("Konto beta@example.com", sink.messages[1])
+            self.assertIn("Account alpha@example.com", sink.messages[0])
+            self.assertIn("Account beta@example.com", sink.messages[1])
             payload = json.loads((Path(directory) / "state.json").read_text(encoding="utf-8"))
             self.assertEqual(
                 set(payload["accounts"]),
@@ -580,7 +580,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 for saved_monitor in monitor._monitors.values():
                     await saved_monitor._send_due_scheduled_notifications()
             self.assertEqual(len(sink.messages), 1)
-            self.assertIn("Konto account-…", sink.messages[0])
+            self.assertIn("Account account-…", sink.messages[0])
             payload = json.loads(state_path.read_text(encoding="utf-8"))
             notified = payload["accounts"]["account-inactive"]["windows"]["five_hour"][
                 "last_reset_notified_at"
@@ -634,7 +634,7 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 )._send_due_scheduled_notifications()
 
             self.assertEqual(len(sink.messages), 1)
-            self.assertIn("Konto inactive@example.com", sink.messages[0])
+            self.assertIn("Account inactive@example.com", sink.messages[0])
 
     async def test_reads_legacy_epoch_timestamp_state(self) -> None:
         reset_at = 2_000_000_000
@@ -849,8 +849,8 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
                 await monitor.check_once(report_limits=True)
 
         report = info.call_args.args[1]
-        self.assertIn("5-Stunden-Fenster", report)
-        self.assertIn("Wochenfenster", report)
+        self.assertIn("5-hour window", report)
+        self.assertIn("Weekly window", report)
 
     async def test_telegram_error_keeps_notification_pending_with_retry_cooldown(
         self,

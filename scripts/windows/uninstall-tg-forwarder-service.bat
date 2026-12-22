@@ -4,7 +4,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 set "SERVICE_NAME=TelegramVoiceForwarder"
 set "DISPLAY_NAME=Telegram Voice Forwarder"
 set "SCRIPT_DIR=%~dp0"
-for %%I in ("%SCRIPT_DIR%..") do set "PROJECT_DIR=%%~fI"
+for %%I in ("%SCRIPT_DIR%..\..") do set "PROJECT_DIR=%%~fI"
 
 cd /d "%PROJECT_DIR%"
 if errorlevel 1 (

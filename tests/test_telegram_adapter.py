@@ -22,9 +22,9 @@ class TelegramGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             result,
             (
-                DialogInfo(-1001, "Gruppe", "Group"),
-                DialogInfo(-1002, "Kanal", "Channel"),
-                DialogInfo(3, "Benutzer", "User"),
+                DialogInfo(-1001, "Group", "Group"),
+                DialogInfo(-1002, "Channel", "Channel"),
+                DialogInfo(3, "User", "User"),
             ),
         )
 

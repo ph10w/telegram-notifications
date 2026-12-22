@@ -13,7 +13,7 @@ type ChatRef = int | str
 
 def extract_message_id(message: object) -> int:
     if not isinstance(message, dict) or not isinstance(message.get("message_id"), int):
-        raise TelegramApiError("Telegram lieferte keine Ziel-Nachrichten-ID.")
+        raise TelegramApiError("Telegram did not return a target message ID.")
     return message["message_id"]
 
 
@@ -165,8 +165,8 @@ class TelegramBotGateway:
         webhook = self._transport.call("getWebhookInfo")
         if isinstance(webhook, dict) and webhook.get("url"):
             raise TelegramApiError(
-                "Für den Relay-Bot ist ein Webhook konfiguriert; getUpdates kann "
-                "nicht gleichzeitig verwendet werden."
+                "A webhook is configured for the relay bot; getUpdates cannot "
+                "be used at the same time."
             )
         identity = self._transport.identity()
         updates = self._transport.call("getUpdates", offset=-1, timeout=0, limit=1)
@@ -176,14 +176,14 @@ class TelegramBotGateway:
     def _resolve_chat(self, reference: ChatRef) -> BotChat:
         chat = self._transport.call("getChat", chat_id=reference)
         if not isinstance(chat, dict) or not isinstance(chat.get("id"), int):
-            raise TelegramApiError("Telegram lieferte keinen gültigen Zielchat.")
+            raise TelegramApiError("Telegram did not return a valid target chat.")
         title = str(chat.get("title") or chat.get("username") or chat["id"])
         username = chat.get("username")
         return BotChat(chat["id"], title, str(username) if username else None)
 
     def _require_target_chat(self) -> ChatRef:
         if self._target_chat is None:
-            raise TelegramApiError("Dieser Bot-Gateway hat keinen Zielchat konfiguriert.")
+            raise TelegramApiError("This bot gateway has no target chat configured.")
         return self._target_chat
 
     @staticmethod

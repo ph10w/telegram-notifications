@@ -17,6 +17,9 @@ class ConfigTests(unittest.TestCase):
             )
         )
         self.enterContext(patch("tg_forwarder.config.load_dotenv"))
+        self.enterContext(
+            patch("tg_forwarder.config._load_toml_config", return_value={})
+        )
 
     def test_parse_numeric_and_named_chat_references(self) -> None:
         self.assertEqual(parse_chat_ref(" -100123 "), -100123)
@@ -187,7 +190,7 @@ class ConfigTests(unittest.TestCase):
                     return_value=Path(dotenv_directory, "elsewhere"),
                 ),
             ):
-                with self.assertRaisesRegex(ConfigError, "TELEGRAM_SESSION ist relativ"):
+                with self.assertRaisesRegex(ConfigError, "TELEGRAM_SESSION is relative"):
                     ForwarderConfig.from_env()
 
     def test_rejects_relative_runtime_paths_without_dotenv(self) -> None:
@@ -201,7 +204,7 @@ class ConfigTests(unittest.TestCase):
             patch.dict(os.environ, environment, clear=True),
             patch("tg_forwarder.config.find_dotenv", return_value=""),
         ):
-            with self.assertRaisesRegex(ConfigError, "keine \\.env gefunden"):
+            with self.assertRaisesRegex(ConfigError, "no \\.env was found"):
                 ForwarderConfig.from_env()
 
     def test_allows_absolute_runtime_paths_outside_dotenv_directory(self) -> None:
@@ -231,6 +234,55 @@ class ConfigTests(unittest.TestCase):
 
         self.assertTrue(config.session_path.is_absolute())
         self.assertTrue(config.state_db.is_absolute())
+
+
+class ForwarderTomlConfigTests(unittest.TestCase):
+    def test_loads_forwarder_settings_from_config_toml_with_env_override(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config").mkdir()
+            (root / "config" / "voice-forwarder.toml").write_text(
+                """
+log_level = "warning"
+
+[forwarder]
+entity_cache_limit = 250
+initial_scan_limit = 42
+min_voice_duration_seconds = 3.5
+include_video_notes = true
+duration_exempt_authors = [42, "@Alice_1"]
+""",
+                encoding="utf-8",
+            )
+            environment = {
+                "TELEGRAM_API_ID": "123",
+                "TELEGRAM_API_HASH": "secret",
+                "TELEGRAM_SOURCE_CHATS": "-1001",
+                "TELEGRAM_TARGET_CHAT": "-1002",
+                "TELEGRAM_NOTIFICATION_BOT_TOKEN": "bot-secret",
+                "TELEGRAM_SESSION": str(root / "telegram-monitor"),
+                "STATE_DB": str(root / "forwarder.sqlite3"),
+                "INITIAL_SCAN_LIMIT": "5",
+            }
+            with (
+                patch.dict(os.environ, environment, clear=True),
+                patch(
+                    "tg_forwarder.config.find_dotenv",
+                    return_value=str(root / ".env"),
+                ),
+                patch("tg_forwarder.config.load_dotenv"),
+            ):
+                config = ForwarderConfig.from_env()
+
+        self.assertEqual(config.log_level, "WARNING")
+        self.assertEqual(config.entity_cache_limit, 250)
+        self.assertEqual(config.initial_scan_limit, 5)
+        self.assertEqual(config.min_voice_duration_seconds, 3.5)
+        self.assertTrue(config.include_video_notes)
+        self.assertEqual(
+            config.duration_exempt_authors,
+            frozenset({"sender:42", "username:alice_1"}),
+        )
 
 
 if __name__ == "__main__":

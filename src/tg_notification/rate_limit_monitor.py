@@ -142,8 +142,7 @@ class RateLimitMonitor:
         except TelegramApiError as exc:
             self._next_send_retry_at = time.time() + NOTIFICATION_RETRY_SECONDS
             self._logger.warning(
-                "Telegram-Benachrichtigung für %s fehlgeschlagen (erneuter Versuch "
-                "in %g s): %s",
+                "Telegram notification for %s failed (retry in %g s): %s",
                 self._log_label,
                 NOTIFICATION_RETRY_SECONDS,
                 exc,
@@ -154,7 +153,7 @@ class RateLimitMonitor:
 
     async def run(self) -> None:
         self._logger.info(
-            "%s-Nutzungsmonitor gestartet; Abfrage alle %g Sekunden.",
+            "%s usage monitor started; polling every %g seconds.",
             self._log_label,
             self._poll_seconds,
         )
@@ -174,12 +173,12 @@ class RateLimitMonitor:
             windows = extract_rate_limit_windows(payload, limit_id=self._rate_limit_id)
             if windows:
                 self._logger.info(
-                    f"{self._log_label}-Nutzungsstand beim Start:\n%s",
+                    f"Initial {self._log_label} usage status:\n%s",
                     "\n".join(format_window_status(window) for window in windows),
                 )
             else:
                 self._logger.warning(
-                    "Beim Start wurden keine lesbaren %s-Nutzungsfenster geliefert.",
+                    "No readable %s usage windows returned at startup.",
                     self._log_label,
                 )
         return await self.observe(payload)
@@ -198,7 +197,7 @@ class RateLimitMonitor:
         )
         if snapshot is None:
             self._logger.debug(
-                "Kein passendes %s-Rate-Limit für Fenster %s min gefunden.",
+                "No matching %s rate limit found for %s-minute window.",
                 self._log_label,
                 self._window_minutes,
             )
@@ -441,9 +440,9 @@ class RateLimitMonitor:
         if self._account_id is None:
             return f"{self._notification_title}\n\n"
         if self._account_email is not None:
-            return f"{self._notification_title} – Konto {self._account_email}\n\n"
+            return f"{self._notification_title} – Account {self._account_email}\n\n"
         return (
-            f"{self._notification_title} – Konto "
+            f"{self._notification_title} – Account "
             f"{display_account_id(self._account_id)}\n\n"
         )
 

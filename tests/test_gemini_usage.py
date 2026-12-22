@@ -225,7 +225,7 @@ class GeminiUsageClientTests(unittest.IsolatedAsyncioTestCase):
                 side_effect=_SubprocessTimeoutError(b"", b""),
             ),
         ):
-            with self.assertRaisesRegex(GeminiUsageError, "Zeitüberschreitung"):
+            with self.assertRaisesRegex(GeminiUsageError, "Timed out"):
                 await client.read_usage()
 
     async def test_raises_auth_required_when_timeout_output_prompts_oauth(self) -> None:

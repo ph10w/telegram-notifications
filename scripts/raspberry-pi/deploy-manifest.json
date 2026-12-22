@@ -1,0 +1,45 @@
+{
+  "components": {
+    "voice-forwarder": {
+      "service": "telegram-voice-forwarder.service",
+      "installScript": "scripts/raspberry-pi/install-tg-forwarder-service.sh",
+      "envKeys": [
+        "TELEGRAM_API_ID",
+        "TELEGRAM_API_HASH",
+        "TELEGRAM_PHONE",
+        "TELEGRAM_SOURCE_CHATS",
+        "TELEGRAM_TARGET_CHAT",
+        "TELEGRAM_NOTIFICATION_BOT_TOKEN"
+      ],
+      "paths": [
+        "pyproject.toml",
+        "config/voice-forwarder.toml",
+        "src/tg_api/**",
+        "src/tg_forwarder/**",
+        "src/tg_setup/**",
+        "scripts/migrations/**",
+        "scripts/raspberry-pi/_systemd_helpers.sh",
+        "scripts/raspberry-pi/install-tg-forwarder-service.sh"
+      ]
+    },
+    "x-announcement-ai-reset": {
+      "service": "x-announcement-ai-reset.service",
+      "timer": "x-announcement-ai-reset.timer",
+      "installScript": "scripts/raspberry-pi/install-x-announcement-ai-reset-service.sh",
+      "updateScript": "scripts/raspberry-pi/install-x-announcement-ai-reset-service.sh --update-timer",
+      "envKeys": [
+        "TELEGRAM_NOTIFICATION_BOT_TOKEN",
+        "TELEGRAM_GENERAL_NOTIFICATION_CHAT",
+        "X_API_BEARER_TOKEN"
+      ],
+      "paths": [
+        "pyproject.toml",
+        "config/x-announcement-ai-reset.toml",
+        "src/tg_api/**",
+        "src/tg_notification/**",
+        "scripts/raspberry-pi/_systemd_helpers.sh",
+        "scripts/raspberry-pi/install-x-announcement-ai-reset-service.sh"
+      ]
+    }
+  }
+}

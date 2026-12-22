@@ -72,7 +72,7 @@ class VoiceForwarder:
         self._processing_lock = asyncio.Lock()
 
     async def resolve_chats(self) -> None:
-        LOGGER.info("Löse Telegram-Ziel und Quellen auf")
+        LOGGER.info("Resolving Telegram target and sources")
         resolved = await self.client.resolve_target_and_sources(
             self.config.target_chat, self.config.source_chats
         )
@@ -89,7 +89,7 @@ class VoiceForwarder:
         }
 
         LOGGER.info(
-            "Überwache %s Quelle(n); Ziel: %s (ID %s)",
+            "Monitoring %s source(s); target: %s (ID %s)",
             len(self.sources),
             getattr(self.target, "title", None) or TelegramGateway.display_name(self.target),
             self.target_id,
@@ -180,7 +180,7 @@ class VoiceForwarder:
                 else message_author_details(message)
             )
         if self.target_id is None:
-            raise RuntimeError("Zielchat-ID ist nicht aufgelöst.")
+            raise RuntimeError("Target chat ID is not resolved.")
         decision = BlockPolicy(
             minimum_voice_duration_seconds=self.config.min_voice_duration_seconds,
             target_chat_id=self.target_id,
@@ -212,7 +212,7 @@ class VoiceForwarder:
                     source_id, active.last_observed_message_id
                 )
             LOGGER.info(
-                "Voice-Block in Quelle %s nach vier Stunden Inaktivität geschlossen",
+                "Closed voice block in source %s after four hours of inactivity",
                 source_id,
             )
             active = None
@@ -235,8 +235,7 @@ class VoiceForwarder:
                 )
                 if should_close:
                     LOGGER.info(
-                        "Voice-Block in Quelle %s nach fünf "
-                        "Nicht-Voice-Nachrichten geschlossen",
+                        "Closed voice block in source %s after five non-voice messages",
                         source_id,
                     )
                 self.state.advance_cursor(source_id, message.id)
@@ -246,7 +245,7 @@ class VoiceForwarder:
                 self.state.mark_ignored(
                     source_id,
                     message.id,
-                    f"Dauer {duration:g}s liegt unter dem Minimum von {minimum:g}s",
+                    f"Duration {duration:g}s is below minimum of {minimum:g}s",
                     message_at=message_at,
                     author_key=author_key if is_forwarded else None,
                     author_label=author_label if is_forwarded else None,
@@ -254,8 +253,8 @@ class VoiceForwarder:
                     duration_seconds=duration,
                 )
                 LOGGER.info(
-                    "Kurze erste Sprachnachricht ignoriert "
-                    "(Quelle %s, Nachricht %s, %.1fs < %.1fs)",
+                    "Ignored short initial voice message "
+                    "(source %s, message %s, %.1fs < %.1fs)",
                     source_id,
                     message.id,
                     duration,
@@ -264,11 +263,11 @@ class VoiceForwarder:
                 return None
             case MessageAction.FORWARD_STANDALONE:
                 if author_key is None or author_label is None:
-                    raise RuntimeError("Autor der Voice-Nachricht fehlt.")
+                    raise RuntimeError("Voice message author is missing.")
                 if self.config.min_voice_duration_seconds > 0 and duration is None:
                     LOGGER.warning(
-                        "Dauer der weitergeleiteten Nachricht %s aus Quelle %s "
-                        "nicht ermittelbar; Nachricht wird verarbeitet",
+                        "Could not determine duration of forwarded message %s from source %s; "
+                        "processing message",
                         message.id,
                         source_id,
                     )
@@ -283,11 +282,11 @@ class VoiceForwarder:
                 return None
             case MessageAction.JOIN_BLOCK:
                 if active is None:
-                    raise RuntimeError("Aktiver Voice-Block fehlt.")
+                    raise RuntimeError("Active voice block is missing.")
                 return active
             case MessageAction.START_BLOCK:
                 if author_key is None or author_label is None:
-                    raise RuntimeError("Autor der Voice-Nachricht fehlt.")
+                    raise RuntimeError("Voice message author is missing.")
                 return await self._start_voice_block(
                     source_id,
                     message,
@@ -298,7 +297,7 @@ class VoiceForwarder:
                 )
             case _:
                 raise RuntimeError(
-                    f"Unbekannte Nachrichtenaktion: {decision.action!r}"
+                    f"Unknown message action: {decision.action!r}"
                 )
 
     async def _start_voice_block(
@@ -312,11 +311,10 @@ class VoiceForwarder:
         duration: float | None,
     ) -> Any:
         if self.target_id is None:
-            raise RuntimeError("Zielchat-ID ist nicht aufgelöst.")
+            raise RuntimeError("Target chat ID is not resolved.")
         if self.config.min_voice_duration_seconds > 0 and duration is None:
             LOGGER.warning(
-                "Dauer nicht ermittelbar; Nachricht %s aus Quelle %s "
-                "eröffnet einen Voice-Block",
+                "Could not determine duration; message %s from source %s opens a voice block",
                 message.id,
                 source_id,
             )
@@ -335,7 +333,7 @@ class VoiceForwarder:
             )
             header_id = getattr(header, "id", None)
             if not isinstance(header_id, int):
-                raise RuntimeError("Ziel-ID der Sammelnachricht fehlt.")
+                raise RuntimeError("Collection header target message ID is missing.")
             return self.state.create_voice_block(
                 source_id,
                 author_key,
@@ -350,7 +348,7 @@ class VoiceForwarder:
                 source_id, message.id, f"{type(exc).__name__}: {exc}"
             )
             LOGGER.exception(
-                "Sammelnachricht fehlgeschlagen (Quelle %s, Nachricht %s)",
+                "Collection header failed (source %s, message %s)",
                 source_id,
                 message.id,
             )
@@ -380,7 +378,7 @@ class VoiceForwarder:
                 source_id, message.id, f"{type(exc).__name__}: {exc}"
             )
             LOGGER.exception(
-                "Weiterleitung fehlgeschlagen (Quelle %s, Nachricht %s)",
+                "Forwarding failed (source %s, message %s)",
                 source_id,
                 message.id,
             )
@@ -399,8 +397,8 @@ class VoiceForwarder:
         )
         if target_message_id is None:
             LOGGER.warning(
-                "Ziel-Nachrichten-ID für Quelle %s, Nachricht %s nicht ermittelbar; "
-                "diese Zielnachricht kann bei einem Reset nicht automatisch gelöscht werden",
+                "Could not determine target message ID for source %s, message %s; "
+                "this target message cannot be deleted automatically on reset",
                 source_id,
                 message.id,
             )
@@ -414,11 +412,11 @@ class VoiceForwarder:
                 )
             except (RPCError, TelegramBotApiError):
                 LOGGER.exception(
-                    "Anzahl in Sammelnachricht %s konnte nicht aktualisiert werden",
+                    "Could not update count in collection header %s",
                     block.header_message_id,
                 )
         LOGGER.info(
-            "Sprachnachricht weitergeleitet (Quelle %s, Nachricht %s)",
+            "Voice message forwarded (source %s, message %s)",
             source_id,
             message.id,
         )
@@ -427,7 +425,7 @@ class VoiceForwarder:
         self, source_id: int, message_id: int, message_at: datetime, document_id: int
     ) -> tuple[int, ...]:
         if self.target_id is None:
-            raise RuntimeError("Zielchat-ID ist nicht aufgelöst.")
+            raise RuntimeError("Target chat ID is not resolved.")
         candidates = self.state.original_document_candidates(
             source_id, self.target_id, message_at, document_id, message_id
         )
@@ -445,7 +443,7 @@ class VoiceForwarder:
                 )
             except (RPCError, OSError, ValueError):
                 LOGGER.warning(
-                    "Dokument-IDs konnten nicht geprüft werden (Quelle %s, Nachricht %s)",
+                    "Could not inspect document IDs (source %s, message %s)",
                     source_id, message_id,
                 )
             else:
@@ -466,7 +464,7 @@ class VoiceForwarder:
         duration_seconds: float | None,
     ) -> None:
         if self.target_id is None:
-            raise RuntimeError("Zielchat-ID ist nicht aufgelöst.")
+            raise RuntimeError("Target chat ID is not resolved.")
 
         is_forwarded = getattr(message, "fwd_from", None) is not None
         document_id = message_document_id(message)
@@ -492,16 +490,16 @@ class VoiceForwarder:
                 origin = source_id, candidates[0]
                 inferred_origin = True
                 LOGGER.info(
-                    "Ursprung einer internen Weiterleitung eindeutig ermittelt "
-                    "(Quelle %s, Nachricht %s, Original %s)",
+                    "Unambiguously resolved internal forward origin "
+                    "(source %s, message %s, original %s)",
                     source_id,
                     message.id,
                     candidates[0],
                 )
             elif len(candidates) > 1:
                 LOGGER.warning(
-                    "Ursprung einer internen Weiterleitung ist nicht eindeutig; "
-                    "Nachricht wird verarbeitet (Quelle %s, Nachricht %s)",
+                    "Internal forward origin is ambiguous; "
+                    "processing message (source %s, message %s)",
                     source_id,
                     message.id,
                 )
@@ -515,11 +513,11 @@ class VoiceForwarder:
         )
         if origin_already_forwarded:
             if origin is None:
-                raise RuntimeError("Ermittelter Nachrichtenursprung fehlt.")
+                raise RuntimeError("Resolved message origin is missing.")
             self.state.mark_ignored(
                 source_id,
                 message.id,
-                "Ursprungsnachricht wurde bereits weitergeleitet",
+                "Original message was already forwarded",
                 target_chat_id=self.target_id,
                 message_at=message_at,
                 author_key=author_key,
@@ -530,8 +528,8 @@ class VoiceForwarder:
                 duration_seconds=duration_seconds,
             )
             LOGGER.info(
-                "Bereits weitergeleitete Ursprungsnachricht ignoriert "
-                "(Quelle %s, Nachricht %s, Ursprung %s/%s)",
+                "Ignored already-forwarded original message "
+                "(source %s, message %s, origin %s/%s)",
                 source_id,
                 message.id,
                 origin[0],
@@ -559,7 +557,7 @@ class VoiceForwarder:
         except Exception as exc:
             self.state.mark_failed(source_id, message.id, f"{type(exc).__name__}: {exc}")
             LOGGER.exception(
-                "Weiterleitung fehlgeschlagen (Quelle %s, Nachricht %s)",
+                "Forwarding failed (source %s, message %s)",
                 source_id,
                 message.id,
             )
@@ -582,14 +580,14 @@ class VoiceForwarder:
         )
         if target_message_id is None:
             LOGGER.warning(
-                "Ziel-Nachrichten-ID für Quelle %s, Nachricht %s nicht ermittelbar; "
-                "diese Zielnachricht kann bei einem Reset nicht automatisch gelöscht werden",
+                "Could not determine target message ID for source %s, message %s; "
+                "this target message cannot be deleted automatically on reset",
                 source_id,
                 message.id,
             )
         LOGGER.info(
-            "Sprachnachricht ohne Sammelblock übertragen "
-            "(Quelle %s, Nachricht %s, Autor %s)",
+            "Forwarded standalone voice message "
+            "(source %s, message %s, author %s)",
             source_id,
             message.id,
             author_label,
@@ -628,7 +626,7 @@ class VoiceForwarder:
             except FloodWaitError as exc:
                 if attempt == retries or exc.seconds > 60:
                     raise
-                LOGGER.warning("Telegram-Limit erreicht; warte %s Sekunden", exc.seconds)
+                LOGGER.warning("Telegram flood wait reached; waiting %s seconds", exc.seconds)
                 await asyncio.sleep(exc.seconds + 1)
             except RPCError:
                 if attempt == retries:
@@ -684,15 +682,14 @@ class VoiceForwarder:
             )
         except (RPCError, TelegramBotApiError):
             LOGGER.exception(
-                "Caption-Änderung konnte nicht übertragen werden "
-                "(Quelle %s, Nachricht %s, Ziel %s)",
+                "Failed to update caption (source %s, message %s, target %s)",
                 source_id,
                 message.id,
                 job.target_message_id,
             )
             return
         LOGGER.info(
-            "Caption-Änderung übertragen (Quelle %s, Nachricht %s, Ziel %s)",
+            "Updated caption (source %s, message %s, target %s)",
             source_id,
             message.id,
             job.target_message_id,
@@ -720,20 +717,20 @@ class VoiceForwarder:
     async def retry_pending(self) -> None:
         jobs = self.state.pending_jobs()
         if jobs:
-            LOGGER.info("Versuche %s offene Weiterleitung(en) erneut", len(jobs))
+            LOGGER.info("Retrying %s pending forward(s)", len(jobs))
         for job in jobs:
             source = self.sources.get(job.source_id)
             if source is None:
                 LOGGER.warning(
-                    "Offener Auftrag für nicht mehr konfigurierte Quelle %s bleibt liegen",
+                    "Pending job for unconfigured source %s remains untouched",
                     job.source_id,
                 )
                 continue
             message = await self.client.get_messages(source.entity, ids=job.message_id)
             if message is None:
-                self.state.mark_ignored(job.source_id, job.message_id, "Nachricht nicht mehr verfügbar")
+                self.state.mark_ignored(job.source_id, job.message_id, "Message no longer available")
                 LOGGER.warning(
-                    "Nachricht %s aus Quelle %s ist nicht mehr verfügbar",
+                    "Message %s from source %s is no longer available",
                     job.message_id,
                     job.source_id,
                 )
@@ -757,7 +754,7 @@ class VoiceForwarder:
                     await self.process_message(source.id, message)
                     count += 1
                 if count:
-                    LOGGER.info("%s neue Nachricht(en) in %s nachgeholt", count, source.name)
+                    LOGGER.info("Caught up %s new message(s) in %s", count, source.name)
 
     async def _initial_scan(self, source: ResolvedSource) -> None:
         limit = self.config.initial_scan_limit
@@ -765,14 +762,14 @@ class VoiceForwarder:
             newest = await self.client.get_messages(source.entity, limit=1)
             if newest:
                 self.state.advance_cursor(source.id, newest[0].id)
-            LOGGER.info("Historischen Import für %s übersprungen", source.name)
+            LOGGER.info("Skipped initial history scan for %s", source.name)
             return
 
         messages: Iterable[Any] = await self.client.get_messages(source.entity, limit=limit)
         ordered = list(reversed(list(messages)))
         for message in ordered:
             await self.process_message(source.id, message)
-        LOGGER.info("%s letzte Nachricht(en) in %s geprüft", len(ordered), source.name)
+        LOGGER.info("Checked %s recent message(s) in %s", len(ordered), source.name)
 
     async def run(self) -> None:
         await self.resolve_chats()
@@ -801,5 +798,5 @@ class VoiceForwarder:
             await self.retry_pending()
             await self.catch_up()
 
-        LOGGER.info("Monitoring läuft. Beenden mit Ctrl+C.")
+        LOGGER.info("Monitoring running. Press Ctrl+C to exit.")
         await self.client.wait_until_disconnected()
