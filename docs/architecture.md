@@ -65,8 +65,13 @@ reset notifications are sent for at most one hour after a five-hour reset or
 eighteen hours after a weekly reset. A five-hour reset notification (pending,
 pre-reset, predicted-reset, or confirmed) is suppressed while the weekly
 window is fully used up, since the account cannot make use of the five-hour
-reset in that case; the suppression is re-evaluated on every check, so it
-lifts automatically once weekly usage drops back below 100%. Monitor instances
+reset in that case; the suppression is re-evaluated on every check (including a
+stored-state fallback when a partial payload omits the weekly window, and
+pausing scheduled five-hour confirmation polls while suppressed), so it
+lifts automatically once weekly usage drops back below 100%. Before firing due
+scheduled notifications when at least 30 seconds have passed since the previous
+poll, the polling loop refreshes the active account first so recently
+exhausted weekly limits suppress stale five-hour reminders. Monitor instances
 for the other saved accounts are created as well, so their
 notification timers keep running from the stored reset timestamps without
 polling them. Unused
@@ -80,7 +85,9 @@ non-interactively with `--log-file <temp>`,
 `GEMINI_API_KEY` / `GOOGLE_API_KEY` stripped from the subprocess environment so
 the signed-in Antigravity backend is queried), extracts the active account email
 from the temporary log file before deleting it, normalizes the `5h` and `weekly`
-buckets for the configured model group into the same rate-limit snapshot model,
+buckets for the configured model group into the same rate-limit snapshot model
+(clearing `resetsAt` and normalizing usage to `0%` when the `5h` bucket is
+marked `disabled`),
 and persists them with a per-poll `last_polled_at` timestamp and `email` under
 `accounts.<email>` in `GEMINI_NOTIFICATION_STATE`. It applies the same
 pre-reset, predicted-reset, confirmation-poll, grace-period, and

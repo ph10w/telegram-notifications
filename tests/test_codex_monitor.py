@@ -1,3 +1,4 @@
+import asyncio
 import json
 import tempfile
 import unittest
@@ -14,6 +15,7 @@ from tg_notification.codex_monitor import (
     NOTIFICATION_RETRY_SECONDS,
 )
 from tg_notification.codex_app_server import AccountRateLimitResult
+from tg_notification.rate_limit_monitor import run_polling_loop
 
 
 class RecordingReader:
@@ -447,6 +449,148 @@ class CodexRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(len(sink.messages), 1)
             self.assertIn("weekly usage window", sink.messages[0])
+
+    async def test_partial_payload_without_weekly_respects_stored_weekly_exhaustion(
+        self,
+    ) -> None:
+        reset_at = 2_000_000_000
+        with tempfile.TemporaryDirectory() as directory:
+            sink = RecordingSink()
+            monitor = CodexRateLimitMonitor(
+                reader=RecordingReader([]),
+                sink=sink,
+                state_path=Path(directory) / "state.json",
+            )
+            await monitor.observe(
+                _primary_and_weekly_rate_limits(
+                    primary_used_percent=100,
+                    primary_resets_at=reset_at,
+                    weekly_used_percent=100,
+                    weekly_resets_at=reset_at + 100_000,
+                )
+            )
+
+            self.assertTrue(monitor._five_hour_reset_suppressed_by_weekly({}))
+            with patch(
+                "tg_notification.rate_limit_monitor.time.time",
+                return_value=reset_at + 20,
+            ):
+                self.assertIsNone(monitor._seconds_until_confirmation_poll())
+                self.assertFalse(
+                    await monitor.observe(
+                        _rate_limits(used_percent=0, resets_at=reset_at + 18_000)
+                    )
+                )
+
+            self.assertEqual(sink.messages, [])
+
+    async def test_run_refreshes_active_state_before_due_five_hour_notification(
+        self,
+    ) -> None:
+        five_hour_reset = 2_000_000_000
+        weekly_reset = 2_000_500_000
+        now_box = [float(five_hour_reset - 1_000)]
+
+        reader = RecordingReader(
+            [
+                _primary_and_weekly_rate_limits(
+                    primary_used_percent=50,
+                    primary_resets_at=five_hour_reset,
+                    weekly_used_percent=95,
+                    weekly_resets_at=weekly_reset,
+                ),
+                _primary_and_weekly_rate_limits(
+                    primary_used_percent=0,
+                    primary_resets_at=five_hour_reset + 18_000,
+                    weekly_used_percent=100,
+                    weekly_resets_at=weekly_reset,
+                ),
+            ]
+        )
+        sleep_calls: list[float] = []
+
+        async def fake_sleep(delay: float) -> None:
+            sleep_calls.append(delay)
+            if len(sleep_calls) == 1:
+                # Simulate jumping into the 15-minute pre-reset window (or wake from sleep).
+                now_box[0] = float(five_hour_reset - 850)
+                return
+            raise asyncio.CancelledError
+
+        with tempfile.TemporaryDirectory() as directory:
+            sink = RecordingSink()
+            monitor = CodexRateLimitMonitor(
+                reader=reader,
+                sink=sink,
+                state_path=Path(directory) / "state.json",
+                poll_seconds=900.0,
+            )
+
+            with (
+                patch(
+                    "tg_notification.rate_limit_monitor.time.time",
+                    side_effect=lambda: now_box[0],
+                ),
+                patch(
+                    "tg_notification.rate_limit_monitor.asyncio.sleep",
+                    side_effect=fake_sleep,
+                ),
+            ):
+                with self.assertRaises(asyncio.CancelledError):
+                    await monitor.run()
+
+            self.assertEqual(reader.read_count, 2)
+            self.assertEqual(sink.messages, [])
+
+    async def test_run_polling_loop_skips_pre_notification_refresh_during_cooldown(
+        self,
+    ) -> None:
+        now_box = [1_000.0]
+        check_calls = 0
+        send_calls = 0
+        sleep_calls: list[float] = []
+
+        async def check_once(*, report_limits: bool = False) -> bool:
+            nonlocal check_calls
+            check_calls += 1
+            return False
+
+        async def send_due_notifications() -> bool:
+            nonlocal send_calls
+            send_calls += 1
+            return False
+
+        async def fake_sleep(delay: float) -> None:
+            sleep_calls.append(delay)
+            if len(sleep_calls) <= 2:
+                now_box[0] += 5.0
+                return
+            raise asyncio.CancelledError
+
+        with (
+            patch(
+                "tg_notification.rate_limit_monitor.time.time",
+                side_effect=lambda: now_box[0],
+            ),
+            patch(
+                "tg_notification.rate_limit_monitor.asyncio.sleep",
+                side_effect=fake_sleep,
+            ),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await run_polling_loop(
+                    poll_seconds=900.0,
+                    check_once=check_once,
+                    next_notification_delay=lambda: 0.0,
+                    next_confirmation_delay=lambda: None,
+                    send_due_notifications=send_due_notifications,
+                    confirmation_poll_due=lambda: False,
+                    mark_confirmation_polled=lambda: None,
+                )
+
+        # Startup check runs once; the retry 5s later respects the 30s refresh cooldown.
+        self.assertEqual(check_calls, 1)
+        self.assertEqual(send_calls, 2)
 
     async def test_stores_both_windows_in_one_state_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -34,6 +34,7 @@ from .sinks import NotificationSink
 LOGGER = logging.getLogger(__name__)
 RESET_CONFIRMATION_DELAY_SECONDS = 15
 NOTIFICATION_RETRY_SECONDS = 60.0
+PRE_NOTIFICATION_REFRESH_COOLDOWN_SECONDS = 30.0
 
 __all__ = [
     "NOTIFICATION_RETRY_SECONDS",
@@ -58,7 +59,9 @@ async def run_polling_loop(
     """Shared event loop for single- and multi-account rate-limit monitors."""
     await check_once(report_limits=True)
     loop = asyncio.get_running_loop()
-    next_poll_at = loop.time() + poll_seconds
+    last_polled_at = loop.time()
+    last_polled_wall_at = time.time()
+    next_poll_at = last_polled_at + poll_seconds
     while True:
         delay_until_poll = max(0.0, next_poll_at - loop.time())
         delay_candidates = [delay_until_poll]
@@ -69,14 +72,30 @@ async def run_polling_loop(
         if confirmation_delay is not None:
             delay_candidates.append(confirmation_delay)
         await asyncio.sleep(min(delay_candidates))
+        now_monotonic = loop.time()
+        now_wall = time.time()
+        due_delay = next_notification_delay()
+        if due_delay is not None and due_delay <= 0.0 and (
+            now_monotonic - last_polled_at >= PRE_NOTIFICATION_REFRESH_COOLDOWN_SECONDS
+            or abs(now_wall - last_polled_wall_at)
+            >= PRE_NOTIFICATION_REFRESH_COOLDOWN_SECONDS
+        ):
+            await check_once()
+            last_polled_at = loop.time()
+            last_polled_wall_at = time.time()
+            next_poll_at = last_polled_at + poll_seconds
         await send_due_notifications()
         if confirmation_poll_due():
             mark_confirmation_polled()
             await check_once()
-            next_poll_at = loop.time() + poll_seconds
+            last_polled_at = loop.time()
+            last_polled_wall_at = time.time()
+            next_poll_at = last_polled_at + poll_seconds
         elif loop.time() >= next_poll_at:
             await check_once()
-            next_poll_at = loop.time() + poll_seconds
+            last_polled_at = loop.time()
+            last_polled_wall_at = time.time()
+            next_poll_at = last_polled_at + poll_seconds
 
 
 class RateLimitMonitor:
@@ -278,14 +297,17 @@ class RateLimitMonitor:
         """Same as `_five_hour_reset_suppressed`, using a freshly read payload.
 
         Used within a single `observe()` call, where the sibling weekly
-        monitor's stored state may not have been refreshed yet.
+        monitor's stored state may not have been refreshed yet. Falls back to
+        stored weekly state if the payload omits the weekly window.
         """
         if self._window_minutes != FIVE_HOUR_WINDOW_MINUTES:
             return False
         weekly_snapshot = extract_rate_limit_snapshot(
             payload, limit_id=self._rate_limit_id, window_minutes=WEEKLY_WINDOW_MINUTES
         )
-        return weekly_capacity_exhausted(weekly_snapshot)
+        if weekly_snapshot is not None:
+            return weekly_capacity_exhausted(weekly_snapshot)
+        return self._five_hour_reset_suppressed()
 
     def _seconds_until_scheduled_notification(self) -> float | None:
         snapshot, last_reset_notified, last_pre_reset_notified, _ = self._state.load()
@@ -401,6 +423,7 @@ class RateLimitMonitor:
             snapshot is None
             or snapshot.resets_at is None
             or not reset_relevant(snapshot)
+            or self._five_hour_reset_suppressed()
             or last_reset_notified != snapshot.resets_at
             or last_confirmation_polled == snapshot.resets_at
         ):

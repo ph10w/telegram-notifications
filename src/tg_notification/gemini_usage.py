@@ -329,10 +329,16 @@ def normalize_gemini_usage_payload(
         spec = _WINDOW_SPECS.get(str(bucket.get("window", "")).strip().lower())
         if spec is None:
             continue
+        slot_name, duration_minutes = spec
+        if slot_name == "primary" and bucket.get("disabled") is True:
+            windows[slot_name] = {
+                "usedPercent": 0.0,
+                "windowDurationMins": duration_minutes,
+            }
+            continue
         remaining = _number(bucket.get("remaining_fraction"))
         if remaining is None or not 0.0 <= remaining <= 1.0:
             continue
-        slot_name, duration_minutes = spec
         window_payload: dict[str, Any] = {
             "usedPercent": _remaining_fraction_to_used_percent(remaining),
             "windowDurationMins": duration_minutes,

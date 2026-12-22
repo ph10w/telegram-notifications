@@ -1,3 +1,4 @@
+import asyncio
 import json
 import tempfile
 import unittest
@@ -306,6 +307,97 @@ class GeminiRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
 
 
 class MultiAccountGeminiRateLimitMonitorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_run_refreshes_active_account_and_suppresses_five_hour_pre_reset_when_weekly_exhausted(
+        self,
+    ) -> None:
+        class SequenceAccountReader:
+            def __init__(
+                self, outcomes: list[tuple[AccountRateLimitResult, ...]]
+            ) -> None:
+                self._outcomes = iter(outcomes)
+                self.calls = 0
+
+            async def read_rate_limits(self) -> dict[str, object]:
+                raise AssertionError("read_active_rate_limits should be used")
+
+            async def read_active_rate_limits(
+                self,
+            ) -> tuple[AccountRateLimitResult, ...]:
+                self.calls += 1
+                return next(self._outcomes)
+
+        five_hour_reset = 1_800_000_000
+        weekly_reset = 1_800_500_000
+        now_box = [float(five_hour_reset - 1_000)]
+        reader = SequenceAccountReader(
+            [
+                (
+                    AccountRateLimitResult(
+                        "alpha@example.com",
+                        _gemini_payload(
+                            five_hour_used=40.0,
+                            five_hour_resets_at=five_hour_reset,
+                            weekly_used=95.0,
+                            weekly_resets_at=weekly_reset,
+                        ),
+                        "alpha@example.com",
+                    ),
+                ),
+                (
+                    AccountRateLimitResult(
+                        "alpha@example.com",
+                        {
+                            "rateLimits": {
+                                "limitId": "gemini",
+                                "primary": {
+                                    "usedPercent": 0.0,
+                                    "windowDurationMins": 300,
+                                },
+                                "secondary": {
+                                    "usedPercent": 100.0,
+                                    "windowDurationMins": 10_080,
+                                    "resetsAt": weekly_reset,
+                                },
+                            }
+                        },
+                        "alpha@example.com",
+                    ),
+                ),
+            ]
+        )
+        sleep_calls: list[float] = []
+
+        async def fake_sleep(delay: float) -> None:
+            sleep_calls.append(delay)
+            if len(sleep_calls) == 1:
+                now_box[0] = float(five_hour_reset - 850)
+                return
+            raise asyncio.CancelledError
+
+        with tempfile.TemporaryDirectory() as directory:
+            sink = RecordingSink()
+            monitor = MultiAccountGeminiRateLimitMonitor(
+                reader=reader,
+                sink=sink,
+                state_path=Path(directory) / "gemini-state.json",
+                poll_seconds=900.0,
+            )
+            with (
+                patch(
+                    "tg_notification.rate_limit_monitor.time.time",
+                    side_effect=lambda: now_box[0],
+                ),
+                patch(
+                    "tg_notification.rate_limit_monitor.asyncio.sleep",
+                    side_effect=fake_sleep,
+                ),
+            ):
+                with self.assertRaises(asyncio.CancelledError):
+                    await monitor.run()
+
+            self.assertEqual(reader.calls, 2)
+            self.assertEqual(sink.messages, [])
+
     async def test_isolates_accounts_in_json_and_messages_without_false_reset(
         self,
     ) -> None:

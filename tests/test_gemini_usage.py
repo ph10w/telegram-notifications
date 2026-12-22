@@ -120,6 +120,20 @@ class GeminiUsageNormalizationTests(unittest.TestCase):
         self.assertEqual(barely_used["rateLimits"]["primary"]["usedPercent"], 0.1)
         self.assertEqual(barely_used["rateLimits"]["secondary"]["usedPercent"], 99.9)
 
+    def test_clears_reset_and_usage_when_five_hour_bucket_is_disabled(self) -> None:
+        payload = _sample_agy_usage_payload(
+            gemini_5h_remaining=0.25,
+            gemini_5h_reset="2026-11-24T02:31:34Z",
+            gemini_weekly_remaining=0.0,
+        )
+        groups = payload["command"]["data"]["groups"]  # type: ignore[index]
+        groups[0]["buckets"][1]["disabled"] = True
+
+        normalized = normalize_gemini_usage_payload(payload)
+        self.assertEqual(normalized["rateLimits"]["primary"]["usedPercent"], 0.0)
+        self.assertNotIn("resetsAt", normalized["rateLimits"]["primary"])
+        self.assertEqual(normalized["rateLimits"]["secondary"]["usedPercent"], 100.0)
+
     def test_raises_on_error_status(self) -> None:
         with self.assertRaisesRegex(GeminiUsageError, "not available"):
             normalize_gemini_usage_payload(
