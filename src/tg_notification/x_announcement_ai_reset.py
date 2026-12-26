@@ -53,6 +53,13 @@ def _format_published_at(post: XPost) -> str | None:
     return post.published_at.astimezone().strftime("%Y-%m-%d %H:%M")
 
 
+def _truncate_excerpt(raw: str) -> str:
+    excerpt = raw.strip()
+    if len(excerpt) > MAX_EXCERPT_LENGTH:
+        return excerpt[: MAX_EXCERPT_LENGTH - 1].rstrip() + "…"
+    return excerpt
+
+
 def format_reset_notification(post: XPost) -> str:
     """Format a matching X post as a concise Telegram notification."""
     products = detect_products(post)
@@ -61,9 +68,7 @@ def format_reset_notification(post: XPost) -> str:
         if products
         else "X Reset Announcement"
     )
-    excerpt = post.text.strip()
-    if len(excerpt) > MAX_EXCERPT_LENGTH:
-        excerpt = excerpt[: MAX_EXCERPT_LENGTH - 1].rstrip() + "…"
+    excerpt = _truncate_excerpt(post.text)
 
     lines = [
         header,
@@ -72,6 +77,15 @@ def format_reset_notification(post: XPost) -> str:
     ]
     if excerpt:
         lines.append(f'"{excerpt}"')
+    if post.quoted_text:
+        quoted_excerpt = _truncate_excerpt(post.quoted_text)
+        if quoted_excerpt:
+            quoted_label = (
+                f"Quoted @{post.quoted_handle}:"
+                if post.quoted_handle
+                else "Quoted post:"
+            )
+            lines.extend(["", quoted_label, f'"{quoted_excerpt}"'])
     lines.append("")
     published = _format_published_at(post)
     if published:

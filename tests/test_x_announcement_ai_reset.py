@@ -303,6 +303,21 @@ class XAnnouncementAiResetMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("…", message)
         self.assertIn("https://x.com/thsottiaux/status/99", message)
 
+    def test_format_reset_notification_includes_quoted_post_and_author(self) -> None:
+        quoted = XPost(
+            id="2136234006907883978",
+            handle="antigravity",
+            text="A holiday surprise is waiting in the Antigravity app",
+            url="https://x.com/antigravity/status/2136234006907883978",
+            quoted_text="Santa is in town with gifts, resetting Gemini quota on Antigravity",
+            quoted_handle="_mohansolo",
+        )
+        message = format_reset_notification(quoted)
+        self.assertIn("X Reset Announcement (Antigravity / Gemini)", message)
+        self.assertIn("@antigravity announced a reset:", message)
+        self.assertIn("Quoted @_mohansolo:", message)
+        self.assertIn("resetting Gemini quota on Antigravity", message)
+
 
 if __name__ == "__main__":
     unittest.main()

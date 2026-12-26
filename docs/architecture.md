@@ -119,12 +119,16 @@ a `Type=oneshot` systemd service paired with `x-announcement-ai-reset.timer`
 `AccuracySec=1s`, and synchronized on redeploy via `--update-timer`). Source
 selection prefers the
 official X API v2 when `X_API_BEARER_TOKEN` is configured, then an RSS/Atom
-bridge when `X_ANNOUNCEMENT_AI_RESET_RSS_URL_TEMPLATE` is set, and defaults to
+bridge when `X_ANNOUNCEMENT_AI_RESET_RSS_URL_TEMPLATE` is set (for example, a
+local RSSHub instance managed via `rasppi-scripts`), and defaults to
 X's public syndication timeline (`syndication.twitter.com`). All HTTP calls use
 the Python standard library (`urllib.request`) with no extra runtime
 dependencies; bearer tokens are never logged. Posts are filtered
 deterministically in `x_posts.py` to exclude retweets, replies to other
-accounts, and non-quota resets (such as password or factory resets). The first
+accounts, and non-quota resets (such as password or factory resets), while also
+inspecting quoted posts (`quoted_status`, X API v2 `includes.tweets`, and RSS
+`<blockquote>` / `rsshub-quote` blocks) unless
+the outer commentary negates a reset. The first
 poll for each handle baselines existing posts without sending notifications;
 subsequent polls process unseen posts oldest-first and stop advancing the handle
 cursor if a Telegram send fails so the alert is retried on the next poll.

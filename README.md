@@ -167,6 +167,8 @@ bash scripts/raspberry-pi/install-tg-forwarder-service.sh
 bash scripts/raspberry-pi/install-x-announcement-ai-reset-service.sh
 ```
 
+If you run a local RSS bridge (such as the `rsshub` module in `rasppi-scripts`), set `rss_url_template = "http://127.0.0.1:1200/twitter/user/{handle}"` in `config/x-announcement-ai-reset.toml` and redeploy.
+
 Deploy updates from Windows using the manifest in `scripts/raspberry-pi/deploy-manifest.json` (compares one combined SHA-256 hash per module over code, its `config/*.toml`, and its relevant `.env` keys against the actual files on the Pi):
 
 ```powershell

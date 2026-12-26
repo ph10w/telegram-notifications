@@ -255,18 +255,40 @@ class XFeedParsingTests(unittest.TestCase):
         self.assertFalse(by_id["401"].is_retweet)
         self.assertTrue(by_id["402"].is_retweet)
 
-    def test_rss_strips_quoted_blockquotes_and_rejects_xhtml_error_pages(self) -> None:
-        rss_with_quote = """<?xml version="1.0" encoding="UTF-8"?>
+    def test_rss_extracts_quoted_blocks_and_rejects_xhtml_error_pages(self) -> None:
+        rss_with_blockquote = """<?xml version="1.0" encoding="UTF-8"?>
         <rss version="2.0"><channel>
           <item>
-            <title>Update</title>
-            <link>https://nitter.example/thsottiaux/status/403</link>
-            <description><![CDATA[<p>Bug fix deployed.</p><blockquote>Global Codex quota reset!</blockquote>]]></description>
+            <title>Holiday update</title>
+            <link>https://x.com/antigravity/status/403</link>
+            <description><![CDATA[<p>Happy Holidays!</p><blockquote>Varun Mohan (@_mohansolo): Global Antigravity quota reset!</blockquote>]]></description>
+          </item>
+          <item>
+            <title>Clarification</title>
+            <link>https://x.com/thsottiaux/status/404</link>
+            <description><![CDATA[<p>No global reset today.</p><blockquote>Global Codex quota reset!</blockquote>]]></description>
+          </item>
+          <item>
+            <title>RSSHub quote</title>
+            <link>https://x.com/antigravity/status/405</link>
+            <description><![CDATA[Happy Holidays!<br><div class="rsshub-quote"><a href="https://x.com/_mohansolo/status/999">@_mohansolo</a>: Giving everyone a fresh quota reset for the holidays!</div>]]></description>
           </item>
         </channel></rss>"""
-        posts = parse_rss_or_atom("thsottiaux", rss_with_quote)
-        self.assertEqual(len(posts), 1)
-        self.assertFalse(is_reset_announcement(posts[0]))
+        posts = parse_rss_or_atom("antigravity", rss_with_blockquote)
+        self.assertEqual([post.id for post in posts], ["403", "404", "405"])
+
+        self.assertEqual(posts[0].text, "Happy Holidays!")
+        self.assertEqual(posts[0].quoted_handle, "_mohansolo")
+        self.assertIn("Global Antigravity quota reset!", posts[0].quoted_text or "")
+        self.assertTrue(is_reset_announcement(posts[0]))
+
+        self.assertEqual(posts[1].text, "No global reset today.")
+        self.assertFalse(is_reset_announcement(posts[1]))
+
+        self.assertEqual(posts[2].text, "Happy Holidays!")
+        self.assertEqual(posts[2].quoted_handle, "_mohansolo")
+        self.assertIn("fresh quota reset", posts[2].quoted_text or "")
+        self.assertTrue(is_reset_announcement(posts[2]))
 
         with self.assertRaises(XFeedError):
             parse_rss_or_atom("thsottiaux", "<html><body>Rate limited</body></html>")
@@ -376,6 +398,89 @@ class SyndicationReaderHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(ssl_ctx, ssl.SSLContext)
         self.assertTrue(ssl_ctx.check_hostname)
         self.assertEqual(ssl_ctx.verify_mode, ssl.CERT_REQUIRED)
+
+
+class XQuotedTweetTests(unittest.TestCase):
+    def test_parses_syndication_quoted_status_and_matches_reset(self) -> None:
+        syn_payload = {
+            "props": {
+                "pageProps": {
+                    "timeline": {
+                        "entries": [
+                            {
+                                "content": {
+                                    "tweet": {
+                                        "id_str": "2136234006907883978",
+                                        "full_text": "A holiday surprise is waiting in the Antigravity app https://t.co/abc",
+                                        "created_at": "Thu Dec 24 22:54:11 +0000 2026",
+                                        "user": {"screen_name": "antigravity"},
+                                        "quoted_status": {
+                                            "id_str": "2136233307503525904",
+                                            "full_text": "Santa is in town with gifts, resetting Gemini quota on Antigravity",
+                                            "permalink": "/_mohansolo/status/2136233307503525904",
+                                            "user": {"screen_name": "_mohansolo"},
+                                        },
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+        body = (
+            f'<script id="__NEXT_DATA__" type="application/json">'
+            f"{json.dumps(syn_payload)}</script>"
+        )
+        posts = parse_syndication_html("antigravity", body)
+        self.assertEqual(len(posts), 1)
+        post = posts[0]
+        self.assertEqual(post.quoted_handle, "_mohansolo")
+        self.assertIn("resetting Gemini quota on Antigravity", post.quoted_text or "")
+        self.assertTrue(is_reset_announcement(post))
+        self.assertEqual(detect_products(post), ("Antigravity", "Gemini"))
+
+    def test_outer_negation_blocks_quoted_reset_match(self) -> None:
+        post = XPost(
+            id="900",
+            handle="antigravity",
+            text="To clarify, we are not resetting quotas today.",
+            url="https://x.com/antigravity/status/900",
+            quoted_text="Global quota reset for Antigravity!",
+            quoted_handle="_mohansolo",
+        )
+        self.assertFalse(is_reset_announcement(post))
+
+    def test_parses_x_api_v2_quoted_tweet_from_includes(self) -> None:
+        payload = {
+            "data": [
+                {
+                    "id": "801",
+                    "author_id": "10",
+                    "created_at": "2026-12-24T22:54:11.000Z",
+                    "text": "Holiday surprise in the app!",
+                    "referenced_tweets": [{"type": "quoted", "id": "800"}],
+                }
+            ],
+            "includes": {
+                "tweets": [
+                    {
+                        "id": "800",
+                        "author_id": "20",
+                        "text": "Resetting Gemini quota on Antigravity for everyone.",
+                    }
+                ],
+                "users": [
+                    {"id": "20", "username": "_mohansolo"},
+                ],
+            },
+        }
+        posts = parse_x_api_tweets_json("antigravity", payload)
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0].quoted_handle, "_mohansolo")
+        self.assertIn("Resetting Gemini quota", posts[0].quoted_text or "")
+        self.assertTrue(is_reset_announcement(posts[0]))
+        self.assertEqual(detect_products(posts[0]), ("Antigravity", "Gemini"))
 
 
 if __name__ == "__main__":

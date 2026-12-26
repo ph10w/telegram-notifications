@@ -53,8 +53,14 @@ _NEXT_DATA_PATTERN = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 _HTML_TAG_PATTERN = re.compile(r"<[^>]+>")
-_BLOCKQUOTE_PATTERN = re.compile(
-    r"<blockquote\b[^>]*>.*?</blockquote>", re.DOTALL | re.IGNORECASE
+_RSS_QUOTE_BLOCK_PATTERN = re.compile(
+    r"<blockquote\b[^>]*>(.*?)</blockquote>|"
+    r"<div\b[^>]*class=[\"'][^\"']*\brsshub-quote\b[^\"']*[\"'][^>]*>(.*?)</div>",
+    re.DOTALL | re.IGNORECASE,
+)
+_QUOTED_HANDLE_MENTION_PATTERN = re.compile(
+    r"(?:\(\s*@([A-Za-z0-9_]{1,15})\s*\)|^@([A-Za-z0-9_]{1,15})\s*:)",
+    re.IGNORECASE,
 )
 _URL_PATTERN = re.compile(r"https?://\S+", re.IGNORECASE)
 _WHITESPACE_PATTERN = re.compile(r"\s+")
@@ -78,14 +84,19 @@ _PRODUCT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Gemini", re.compile(r"\bgemini\b", re.IGNORECASE)),
 )
 
+_NEGATED_RESET_PATTERN = re.compile(
+    r"\b(?:no|not|never|haven'?t|hasn'?t|didn'?t|won'?t|aren'?t|isn'?t|"
+    r"without(?:\s+a|\s+any)?)\s+(?:\w+\s+){0,2}"
+    r"(?:global\s+resets?|banked\s+resets?|resets?|resetting|refreshed|replenished|restored)\b",
+    re.IGNORECASE,
+)
+
 _EXCLUDED_RESET_PATTERN = re.compile(
     r"\b(?:"
     r"password\s+resets?|reset(?:ting)?\s+(?:your\s+)?password|"
     r"factory\s+resets?|hard\s+resets?|git\s+reset|"
     r"reset\s+(?:link|email|token|code|2fa|mfa|css|button|form)|"
-    r"resets?\s+automatically\s+every\b|"
-    r"(?:no|not|never|haven'?t|hasn'?t|didn'?t|won'?t|aren'?t|isn'?t|without(?:\s+a|\s+any)?)\s+"
-    r"(?:\w+\s+){0,2}(?:global\s+resets?|banked\s+resets?|resets?|resetting|refreshed|replenished|restored)"
+    r"resets?\s+automatically\s+every\b"
     r")\b",
     re.IGNORECASE,
 )
@@ -136,6 +147,8 @@ class XPost:
     published_at: datetime | None = None
     is_retweet: bool = False
     is_reply_to_other: bool = False
+    quoted_text: str | None = None
+    quoted_handle: str | None = None
 
 
 class XTimelineReader(Protocol):
@@ -185,11 +198,8 @@ def post_sort_key(post: XPost) -> tuple[int, int, str]:
     return (timestamp, numeric_id, post.id)
 
 
-def is_reset_announcement(post: XPost) -> bool:
-    """Return True if ``post`` announces a quota, usage, or rate-limit reset."""
-    if post.is_retweet or post.is_reply_to_other:
-        return False
-    text = clean_post_text(post.text)
+def _text_announces_reset(raw_text: str) -> bool:
+    text = clean_post_text(raw_text)
     if not text or _RETWEET_PREFIX_PATTERN.match(text):
         return False
     without_urls = _WHITESPACE_PATTERN.sub(" ", _URL_PATTERN.sub(" ", text)).strip()
@@ -205,11 +215,8 @@ def is_reset_announcement(post: XPost) -> bool:
         return False
     candidate = " ".join(non_question_clauses)
 
-    cleaned = (
-        _EXCLUDED_RESET_PATTERN.sub(" ", candidate)
-        if _EXCLUDED_RESET_PATTERN.search(candidate)
-        else candidate
-    )
+    cleaned = _NEGATED_RESET_PATTERN.sub(" ", candidate)
+    cleaned = _EXCLUDED_RESET_PATTERN.sub(" ", cleaned)
     if _EXPLICIT_RESET_PHRASE_PATTERN.search(cleaned):
         return True
     return bool(
@@ -218,15 +225,40 @@ def is_reset_announcement(post: XPost) -> bool:
     )
 
 
+def is_reset_announcement(post: XPost) -> bool:
+    """Return True if ``post`` announces a quota, usage, or rate-limit reset."""
+    if post.is_retweet or post.is_reply_to_other:
+        return False
+    outer_text = clean_post_text(post.text)
+    if outer_text and _RETWEET_PREFIX_PATTERN.match(outer_text):
+        return False
+    if _text_announces_reset(post.text):
+        return True
+    if post.quoted_text:
+        outer_without_urls = _WHITESPACE_PATTERN.sub(
+            " ", _URL_PATTERN.sub(" ", outer_text)
+        ).strip()
+        if outer_without_urls and _NEGATED_RESET_PATTERN.search(outer_without_urls):
+            return False
+        return _text_announces_reset(post.quoted_text)
+    return False
+
+
 def detect_products(post: XPost) -> tuple[str, ...]:
     """Infer affected products from post text, falling back to the account's focus."""
-    without_urls = _URL_PATTERN.sub(" ", post.text)
+    combined = f"{post.text} {post.quoted_text or ''}"
+    without_urls = _URL_PATTERN.sub(" ", combined)
     matched = tuple(
         name for name, pattern in _PRODUCT_PATTERNS if pattern.search(without_urls)
     )
     if matched:
         return matched
-    return _ACCOUNT_DEFAULT_PRODUCTS.get(post.handle.lower(), ())
+    fallback = _ACCOUNT_DEFAULT_PRODUCTS.get(post.handle.lower(), ())
+    if fallback:
+        return fallback
+    if post.quoted_handle:
+        return _ACCOUNT_DEFAULT_PRODUCTS.get(post.quoted_handle.lower(), ())
+    return ()
 
 
 def _ensure_utc(value: datetime) -> datetime:
@@ -267,6 +299,51 @@ def _finalize_posts(candidates: list[XPost]) -> tuple[XPost, ...]:
     return tuple(unique)
 
 
+def _extract_syndication_tweet_text(tweet: Mapping[str, Any]) -> str:
+    raw_text = (
+        _nested_text(tweet, "note_tweet", "note_tweet_results", "result", "text")
+        or _nested_text(tweet, "extended_tweet", "full_text")
+        or tweet.get("full_text")
+        or tweet.get("text")
+        or ""
+    )
+    return clean_post_text(str(raw_text))
+
+
+def _extract_handle_from_url_path(value: object) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    match = re.search(r"(?:^|/)([A-Za-z0-9_]{1,15})/status/\d+", value.strip())
+    return match.group(1) if match else None
+
+
+def _extract_syndication_quoted(
+    tweet: Mapping[str, Any],
+) -> tuple[str | None, str | None]:
+    quoted = tweet.get("quoted_status")
+    if not isinstance(quoted, Mapping):
+        result = tweet.get("quoted_status_result")
+        quoted = result.get("result") if isinstance(result, Mapping) else None
+    if not isinstance(quoted, Mapping):
+        return None, None
+    quoted_text = _extract_syndication_tweet_text(quoted) or None
+    if quoted_text is None:
+        return None, None
+    quoted_user = quoted.get("user")
+    quoted_handle: str | None = None
+    if isinstance(quoted_user, Mapping) and quoted_user.get("screen_name"):
+        quoted_handle = str(quoted_user["screen_name"]).strip().lstrip("@") or None
+    if quoted_handle is None:
+        quoted_handle = _extract_handle_from_url_path(quoted.get("permalink"))
+    if quoted_handle is None:
+        quoted_permalink = tweet.get("quoted_status_permalink")
+        if isinstance(quoted_permalink, Mapping):
+            quoted_handle = _extract_handle_from_url_path(
+                quoted_permalink.get("expanded")
+            )
+    return quoted_text, quoted_handle
+
+
 def _extract_syndication_post(handle: str, entry: object) -> XPost | None:
     if not isinstance(entry, dict):
         return None
@@ -297,21 +374,17 @@ def _extract_syndication_post(handle: str, entry: object) -> XPost | None:
         and bool(reply_to.strip())
         and reply_to.strip().lower() != handle.lower()
     )
-    raw_text = (
-        _nested_text(tweet, "note_tweet", "note_tweet_results", "result", "text")
-        or _nested_text(tweet, "extended_tweet", "full_text")
-        or tweet.get("full_text")
-        or tweet.get("text")
-        or ""
-    )
+    quoted_text, quoted_handle = _extract_syndication_quoted(tweet)
     return XPost(
         id=post_id,
         handle=handle,
-        text=clean_post_text(str(raw_text)),
+        text=_extract_syndication_tweet_text(tweet),
         url=status_url(handle, post_id),
         published_at=_parse_created_at(tweet.get("created_at")),
         is_retweet=is_retweet,
         is_reply_to_other=is_reply_to_other,
+        quoted_text=quoted_text,
+        quoted_handle=quoted_handle,
     )
 
 
@@ -350,7 +423,13 @@ def parse_syndication_html(handle: str, body: str) -> tuple[XPost, ...]:
     return _finalize_posts(posts)
 
 
-def _extract_api_post(handle: str, item: object) -> XPost | None:
+def _extract_api_post(
+    handle: str,
+    item: object,
+    *,
+    included_tweets: Mapping[str, Mapping[str, Any]] | None = None,
+    included_users: Mapping[str, str] | None = None,
+) -> XPost | None:
     if not isinstance(item, dict):
         return None
     post_id = str(item.get("id") or "").strip()
@@ -360,6 +439,7 @@ def _extract_api_post(handle: str, item: object) -> XPost | None:
     referenced = item.get("referenced_tweets")
     is_retweet = False
     is_reply_to_other = False
+    quoted_id: str | None = None
     if isinstance(referenced, list):
         author_id = item.get("author_id")
         reply_user_id = item.get("in_reply_to_user_id")
@@ -376,6 +456,22 @@ def _extract_api_post(handle: str, item: object) -> XPost | None:
                 and author_id != reply_user_id
             ):
                 is_reply_to_other = True
+            elif ref_type == "quoted" and ref.get("id") and quoted_id is None:
+                quoted_id = str(ref["id"]).strip() or None
+
+    quoted_text: str | None = None
+    quoted_handle: str | None = None
+    if quoted_id and included_tweets and quoted_id in included_tweets:
+        quoted_item = included_tweets[quoted_id]
+        raw_quoted = (
+            _nested_text(quoted_item, "note_tweet", "text")
+            or quoted_item.get("text")
+            or ""
+        )
+        quoted_text = clean_post_text(str(raw_quoted)) or None
+        quoted_author_id = str(quoted_item.get("author_id") or "").strip()
+        if quoted_text and quoted_author_id and included_users:
+            quoted_handle = included_users.get(quoted_author_id)
 
     raw_text = _nested_text(item, "note_tweet", "text") or item.get("text") or ""
     return XPost(
@@ -386,6 +482,8 @@ def _extract_api_post(handle: str, item: object) -> XPost | None:
         published_at=_parse_created_at(item.get("created_at")),
         is_retweet=is_retweet,
         is_reply_to_other=is_reply_to_other,
+        quoted_text=quoted_text,
+        quoted_handle=quoted_handle,
     )
 
 
@@ -403,10 +501,39 @@ def parse_x_api_tweets_json(handle: str, payload: Mapping[str, Any]) -> tuple[XP
             raise XFeedError(f"X API error for @{handle}: {detail}")
         return ()
 
+    includes = payload.get("includes")
+    included_tweets: dict[str, Mapping[str, Any]] = {}
+    included_users: dict[str, str] = {}
+    if isinstance(includes, Mapping):
+        raw_tweets = includes.get("tweets")
+        if isinstance(raw_tweets, list):
+            for entry in raw_tweets:
+                if isinstance(entry, Mapping) and entry.get("id"):
+                    included_tweets[str(entry["id"]).strip()] = entry
+        raw_users = includes.get("users")
+        if isinstance(raw_users, list):
+            for entry in raw_users:
+                if (
+                    isinstance(entry, Mapping)
+                    and entry.get("id")
+                    and entry.get("username")
+                ):
+                    username = str(entry["username"]).strip().lstrip("@")
+                    if username:
+                        included_users[str(entry["id"]).strip()] = username
+
     posts = [
         post
         for item in data
-        if (post := _extract_api_post(handle, item)) is not None
+        if (
+            post := _extract_api_post(
+                handle,
+                item,
+                included_tweets=included_tweets,
+                included_users=included_users,
+            )
+        )
+        is not None
     ]
     return _finalize_posts(posts)
 
@@ -463,6 +590,27 @@ def _extract_post_id(raw_id: str, url: str) -> str:
     return raw_id.strip()
 
 
+def _extract_rss_quote(raw_html: str) -> tuple[str, str | None, str | None]:
+    """Split an RSS/Atom HTML body into outer HTML, quoted text, and optional handle."""
+    match = _RSS_QUOTE_BLOCK_PATTERN.search(raw_html)
+    if match is None:
+        return raw_html, None, None
+
+    inner_html = match.group(1) if match.group(1) is not None else (match.group(2) or "")
+    outer_html = _RSS_QUOTE_BLOCK_PATTERN.sub(" ", raw_html)
+    quoted_text = clean_post_text(inner_html) or None
+
+    quoted_handle = _extract_handle_from_url_path(inner_html)
+    if quoted_handle is None and quoted_text:
+        mention = _QUOTED_HANDLE_MENTION_PATTERN.search(quoted_text)
+        if mention:
+            candidate = mention.group(1) or mention.group(2)
+            if candidate:
+                quoted_handle = candidate
+
+    return outer_html, quoted_text, quoted_handle
+
+
 def parse_rss_or_atom(handle: str, body: str) -> tuple[XPost, ...]:
     """Extract normalized posts from an RSS 2.0 or Atom XML feed."""
     try:
@@ -490,8 +638,8 @@ def parse_rss_or_atom(handle: str, body: str) -> tuple[XPost, ...]:
             continue
 
         raw_text = _child_text(item, "description", "content", "summary", "title")
-        without_quotes = _BLOCKQUOTE_PATTERN.sub(" ", raw_text)
-        text = clean_post_text(without_quotes)
+        outer_html, quoted_text, quoted_handle = _extract_rss_quote(raw_text)
+        text = clean_post_text(outer_html)
         title = clean_post_text(_child_text(item, "title"))
         is_retweet = bool(
             _RETWEET_PREFIX_PATTERN.match(title)
@@ -514,6 +662,8 @@ def parse_rss_or_atom(handle: str, body: str) -> tuple[XPost, ...]:
                 url=url,
                 published_at=published_at,
                 is_retweet=is_retweet,
+                quoted_text=quoted_text,
+                quoted_handle=quoted_handle,
             )
         )
     return _finalize_posts(posts)
@@ -722,6 +872,8 @@ class XApiV2TimelineReader:
             {
                 "max_results": self._max_results,
                 "exclude": "retweets",
+                "expansions": "referenced_tweets.id,referenced_tweets.id.author_id",
+                "user.fields": "username",
                 "tweet.fields": (
                     "created_at,text,note_tweet,author_id,"
                     "in_reply_to_user_id,referenced_tweets"
