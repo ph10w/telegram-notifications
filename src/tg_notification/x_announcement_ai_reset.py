@@ -263,7 +263,7 @@ class XAnnouncementAiResetMonitor:
         for post in ordered:
             if cursor.has_seen(post.id):
                 continue
-            if is_reset_announcement(post):
+            if is_reset_announcement(post, monitored_handles=self._handles):
                 message = format_reset_notification(post)
                 if not await _safe_send(self._sink, message, context=f"X @{handle}"):
                     # Stop advancing cursor so the unsent alert is retried next poll.

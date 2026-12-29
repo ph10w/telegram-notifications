@@ -127,8 +127,8 @@ dependencies; bearer tokens are never logged. Posts are filtered
 deterministically in `x_posts.py` to exclude retweets, replies to other
 accounts, and non-quota resets (such as password or factory resets), while also
 inspecting quoted posts (`quoted_status`, X API v2 `includes.tweets`, and RSS
-`<blockquote>` / `rsshub-quote` blocks) unless
-the outer commentary negates a reset. The first
+`<blockquote>` / `rsshub-quote` blocks) unless the outer commentary negates a
+reset or the quoted account is already in the monitored handle list. The first
 poll for each handle baselines existing posts without sending notifications;
 subsequent polls process unseen posts oldest-first and stop advancing the handle
 cursor if a Telegram send fails so the alert is retried on the next poll.

@@ -318,6 +318,52 @@ class XAnnouncementAiResetMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Quoted @_mohansolo:", message)
         self.assertIn("resetting Gemini quota on Antigravity", message)
 
+    async def test_skips_duplicate_quote_notification_for_monitored_account(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state_path = Path(tmpdir) / "state.json"
+            reader = FakeXReader(
+                {
+                    "_mohansolo": [
+                        (_post("100", "Regular update", handle="_mohansolo"),),
+                        (
+                            _post("100", "Regular update", handle="_mohansolo"),
+                            _post(
+                                "101",
+                                "Resetting Gemini quota for all Antigravity users!",
+                                handle="_mohansolo",
+                            ),
+                        ),
+                    ],
+                    "antigravity": [
+                        (_post("200", "Regular update", handle="antigravity"),),
+                        (
+                            _post("200", "Regular update", handle="antigravity"),
+                            XPost(
+                                id="201",
+                                handle="antigravity",
+                                text="Share what you are building below!",
+                                url="https://x.com/antigravity/status/201",
+                                quoted_text="Resetting Gemini quota for all Antigravity users!",
+                                quoted_handle="_mohansolo",
+                            ),
+                        ),
+                    ],
+                }
+            )
+            sink = FakeSink()
+            monitor = XAnnouncementAiResetMonitor(
+                reader,
+                sink,
+                state_path=state_path,
+                handles=("_mohansolo", "antigravity"),
+                request_spacing_seconds=0.0,
+            )
+
+            self.assertFalse(await monitor.check_once())
+            self.assertTrue(await monitor.check_once())
+            self.assertEqual(len(sink.messages), 1)
+            self.assertIn("@_mohansolo announced a reset:", sink.messages[0])
+
 
 if __name__ == "__main__":
     unittest.main()

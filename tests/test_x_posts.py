@@ -64,6 +64,10 @@ class XResetMatchingTests(unittest.TestCase):
             "Just did a reset for all Codex users!",
             "Fresh quota rolling out for Gemini right now.",
             "Ready for the weekend? We just reset everyone's Antigravity quota!",
+            "Plus reset got a bit stuck, but done now. Tomorrow there is another one to celebrate the holidays. Lands by 4pm PST.",
+            "We thought about shipping some spyware, but instead we're going to stick to the script and ship a reset by 4pm PST. Enjoy.",
+            "Pro reset is live now!",
+            "Dropping a holiday reset later today.",
         ]
         for text in positives:
             with self.subTest(text=text):
@@ -80,6 +84,9 @@ class XResetMatchingTests(unittest.TestCase):
             "Limits reset every 5 hours on Pro.",
             "Our rate limits reset automatically every 5 hours.",
             "No global reset today.",
+            "No Plus reset today.",
+            "We won't ship a reset today.",
+            "We shipped a password reset flow today.",
             "We did not reset Codex rate limits.",
             "Should we do a global quota reset?",
             "Read more at https://blog.example.com/codex-quota-reset",
@@ -450,6 +457,40 @@ class XQuotedTweetTests(unittest.TestCase):
             quoted_handle="_mohansolo",
         )
         self.assertFalse(is_reset_announcement(post))
+
+    def test_skips_quote_only_match_when_quoted_handle_is_already_monitored(self) -> None:
+        quote_only = XPost(
+            id="901",
+            handle="antigravity",
+            text="Share what you are building below!",
+            url="https://x.com/antigravity/status/901",
+            quoted_text="Resetting Gemini quota again for all Antigravity users!",
+            quoted_handle="_mohansolo",
+        )
+        self.assertFalse(
+            is_reset_announcement(
+                quote_only, monitored_handles=("antigravity", "_mohansolo")
+            )
+        )
+        self.assertTrue(
+            is_reset_announcement(
+                quote_only, monitored_handles=("antigravity", "thsottiaux")
+            )
+        )
+
+        outer_also_announces = XPost(
+            id="902",
+            handle="thsottiaux",
+            text="Plus reset got a bit stuck, but done now.",
+            url="https://x.com/thsottiaux/status/902",
+            quoted_text="It is time",
+            quoted_handle="thsottiaux",
+        )
+        self.assertTrue(
+            is_reset_announcement(
+                outer_also_announces, monitored_handles=("thsottiaux", "_mohansolo")
+            )
+        )
 
     def test_parses_x_api_v2_quoted_tweet_from_includes(self) -> None:
         payload = {

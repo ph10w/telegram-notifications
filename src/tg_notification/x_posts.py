@@ -9,6 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -105,6 +106,11 @@ _EXPLICIT_RESET_PHRASE_PATTERN = re.compile(
     r"\b(?:"
     r"global\s+resets?|"
     r"banked\s+resets?|"
+    r"(?:plus|pro|team|enterprise|business|free|holiday|bonus|another|one\s+more)\s+resets?|"
+    r"(?:ship(?:ping|ped)?|drop(?:ping|ped)?|push(?:ing|ed)?|send(?:ing)?|sent|"
+    r"trigger(?:ing|ed)?|do(?:ing)?|did)\s+(?:a|an|another|one\s+more|the)\s+(?:\w+\s+)?resets?|"
+    r"resets?\s+(?:is\s+|are\s+)?(?:live|done|complete|completed|rolling\s+out|landing|coming|"
+    r"by\s+\d+(?::\d+)?(?:\s*(?:am|pm))?)|"
     r"full\s+(?:quota|usage|rate[\s-]?limit|limit)\s+resets?|"
     r"fresh\s+(?:quota|quotas|usage|limits?|allowance)|"
     r"(?:quota|quotas|usage|rate[\s-]?limits?|limits?|allowances?)\s+(?:has\s+been\s+|have\s+been\s+|are\s+|is\s+)?reset|"
@@ -225,7 +231,11 @@ def _text_announces_reset(raw_text: str) -> bool:
     )
 
 
-def is_reset_announcement(post: XPost) -> bool:
+def is_reset_announcement(
+    post: XPost,
+    *,
+    monitored_handles: Collection[str] = (),
+) -> bool:
     """Return True if ``post`` announces a quota, usage, or rate-limit reset."""
     if post.is_retweet or post.is_reply_to_other:
         return False
@@ -235,6 +245,12 @@ def is_reset_announcement(post: XPost) -> bool:
     if _text_announces_reset(post.text):
         return True
     if post.quoted_text:
+        if post.quoted_handle and monitored_handles:
+            monitored_lower = {
+                handle.strip().lstrip("@").lower() for handle in monitored_handles
+            }
+            if post.quoted_handle.strip().lstrip("@").lower() in monitored_lower:
+                return False
         outer_without_urls = _WHITESPACE_PATTERN.sub(
             " ", _URL_PATTERN.sub(" ", outer_text)
         ).strip()
